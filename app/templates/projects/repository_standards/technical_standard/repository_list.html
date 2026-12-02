@@ -37,7 +37,35 @@
   {% set compliant_percentage = (compliant_count / total_count * 100) if total_count else 0 %}
   {% set non_compliant_percentage = (non_compliant_count / total_count * 100) if total_count else 0 %}
 
-  <h1 class="govuk-heading-xl">{{ title }}</h1>
+  {% if owner is defined and owner.type == "TEAM" %}
+    <div class="govuk-grid-row">
+      <div class="govuk-grid-column-two-thirds">
+        <h1 class="govuk-heading-xl">{{ title }}</h1>
+      </div>
+      <div class="govuk-grid-column-one-third">
+        <p class="govuk-body govuk-!-text-align-right govuk-!-margin-top-4">
+          <a class="govuk-link" href="/repository-standards/teams/{{ owner.id }}/edit?source=technical-standard">Edit</a>
+        </p>
+      </div>
+    </div>
+    <section class="govuk-!-margin-bottom-6">
+      <h2 class="govuk-heading-l">GitHub Teams</h2>
+      <dl class="govuk-summary-list">
+        <div class="govuk-summary-list__row">
+          <dt class="govuk-summary-list__key">Teams used to determine repository ownership</dt>
+          <dd class="govuk-summary-list__value">
+            {% for github_team in owner.config.teams %}
+              <a class="govuk-link" href="https://github.com/orgs/{{ owner.config.organisation }}/teams/{{ github_team }}" rel="noopener noreferrer" target="_blank">{{ github_team }}</a>{% if not loop.last %}, {% endif %}
+            {% else %}
+              None configured
+            {% endfor %}
+          </dd>
+        </div>
+      </dl>
+    </section>
+  {% else %}
+    <h1 class="govuk-heading-xl">{{ title }}</h1>
+  {% endif %}
   {{ latest_snapshot(repositories) }}
   {{ repository_report_filters(organisations, organisation_filter, visibility_filter) }}
   <section class="govuk-summary-list govuk-!-margin-bottom-6">

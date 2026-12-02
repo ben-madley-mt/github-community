@@ -2,7 +2,7 @@ import copy
 import hashlib
 import json
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1747,9 +1747,18 @@ def test_api_size_limits_and_cross_session_csrf(client, app):
 
 @pytest.mark.parametrize("mode", ["sample", "real"])
 def test_idempotent_collection_retains_removed_item_history(app, monkeypatch, mode):
+    class CaptureClock:
+        current = datetime(2026, 12, 1, 12, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, timezone):
+            cls.current += timedelta(microseconds=1)
+            return cls.current.astimezone(timezone)
+
     monkeypatch.setenv("FLOW_METRICS_DATA_MODE", mode)
     with (
         app.app_context(),
+        patch("app.projects.flow_metrics.collector.datetime", CaptureClock),
         patch(
             "app.projects.flow_metrics.collector.collect_payload",
             return_value=payload([item("item-1")]),
@@ -1757,7 +1766,8 @@ def test_idempotent_collection_retains_removed_item_history(app, monkeypatch, mo
     ):
         # Keep yesterday's full snapshot as evidence even when an item disappears.
         snapshot = db.session.get(FlowSnapshot, "snapshot-test")
-        snapshot.captured_date = datetime.now(UTC).date().replace(day=1)
+        snapshot.captured_at = datetime(2026, 11, 30, 12, tzinfo=UTC)
+        snapshot.captured_date = snapshot.captured_at.date()
         db.session.commit()
         assert collect(object()) == 1
         assert collect(object()) == 1

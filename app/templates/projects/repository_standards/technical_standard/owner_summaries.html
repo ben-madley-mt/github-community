@@ -14,6 +14,9 @@
 
   <h1 class="govuk-heading-xl">{{ owner_type_plural }}</h1>
   <p class="govuk-body">Compliance against the current technical standard, grouped by {{ owner_type | lower }}.</p>
+  {% if owner_type == "Team" %}
+    <p class="govuk-body"><a class="govuk-link" href="/repository-standards/teams/add-team?source=technical-standard">Add a New Team</a></p>
+  {% endif %}
 
   {% if not owners %}
     <p class="govuk-body">No {{ owner_type_plural | lower }} found.</p>

@@ -179,6 +179,7 @@ def team(owner_id: int):
         title=owner.name,
         parent_title="Teams",
         parent_url="/repository-standards/technical-standard/teams",
+        owner=owner,
         repositories=repositories,
         **filters,
     )

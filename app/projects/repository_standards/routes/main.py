@@ -24,6 +24,25 @@ logger = logging.getLogger(__name__)
 repository_standards_main = Blueprint("repository_standards_main", __name__)
 repository_standards_main.record_once(register_owner_id_converter)
 
+TECHNICAL_STANDARD_SOURCE = "technical-standard"
+
+
+def _source_param() -> dict:
+    if request.args.get("source") == TECHNICAL_STANDARD_SOURCE:
+        return {"source": TECHNICAL_STANDARD_SOURCE}
+    return {}
+
+
+def _team_url(owner_id: int) -> str:
+    if _source_param():
+        return url_for("technical_standard.team", owner_id=owner_id)
+    return url_for("repository_standards_main.teams_owner", owner_id=owner_id)
+
+
+def _teams_url() -> str:
+    if _source_param():
+        return url_for("technical_standard.teams")
+    return url_for("repository_standards_main.teams")
 
 
 @repository_standards_main.route("/", methods=["GET"])
@@ -184,15 +203,18 @@ def edit_team(owner_id: int):
                 raise ValueError("Failed to update owner")
             relationships_service.update_relationship_for_owner(updated_owner)
 
-        return redirect(
-            url_for("repository_standards_main.teams_owner", owner_id=owner.id)
-        )
+        return redirect(_team_url(owner.id))
 
     return render_template(
         "projects/repository_standards/pages/team_edit.html",
         owner=owner,
         team_name=team_name,
         github_teams=github_teams,
+        delete_url=url_for(
+            "repository_standards_main.delete_team",
+            owner_id=owner.id,
+            **_source_param(),
+        ),
     )
 
 
@@ -210,7 +232,7 @@ def delete_team(owner_id: int):
         logger.error(f"Failed to delete owner with id [ {owner_id} ]")
         raise ValueError("Failed to delete owner")
 
-    return redirect(url_for("repository_standards_main.teams"))
+    return redirect(_teams_url())
 
 
 @repository_standards_main.route("/teams/add-team", methods=["GET", "POST"])
@@ -239,9 +261,7 @@ def add_team():
                 raise ValueError("Failed to add team")
 
             relationships_service.update_relationship_for_owner(team)
-            return redirect(
-                url_for("repository_standards_main.teams_owner", owner_id=team.id)
-            )
+            return redirect(_team_url(team.id))
 
     return render_template(
         "projects/repository_standards/pages/team_add_new.html",

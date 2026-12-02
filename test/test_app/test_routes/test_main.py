@@ -5,6 +5,9 @@ from unittest.mock import Mock, patch
 from flask import Flask
 
 from app.projects.repository_standards.routes.main import repository_standards_main
+from app.projects.repository_standards.routes.technical_standard import (
+    technical_standard,
+)
 from app.projects.repository_standards.services.repository_compliance_service import (
     RepositoryComplianceService,
 )
@@ -17,6 +20,9 @@ class TestOwnerRoutes(unittest.TestCase):
         app.secret_key = "test"
         app.register_blueprint(
             repository_standards_main, url_prefix="/repository-standards"
+        )
+        app.register_blueprint(
+            technical_standard, url_prefix="/repository-standards/technical-standard"
         )
         self.client = app.test_client()
         self.owner_service = Mock()
@@ -38,13 +44,15 @@ class TestOwnerRoutes(unittest.TestCase):
             patch(
                 "app.projects.repository_standards.routes.main.get_relationships_service"
             ),
-            patch(
-                "app.projects.repository_standards.routes.main.render_template",
-                return_value="Owner page",
-            ),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
+        render_patcher = patch(
+            "app.projects.repository_standards.routes.main.render_template",
+            return_value="Owner page",
+        )
+        self.render_template = render_patcher.start()
+        self.addCleanup(render_patcher.stop)
 
     def test_invalid_owner_paths_do_not_reach_the_database(self):
         for owner_id in (
@@ -113,6 +121,59 @@ class TestOwnerRoutes(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.location, "/repository-standards/teams")
         self.owner_service.delete_by_id.assert_called_once_with(12)
+
+    def test_team_changes_from_technical_standard_return_to_technical_standard(self):
+        self.owner_service.find_by_name.return_value = []
+        self.owner_service.add_team_owner.return_value = SimpleNamespace(id=34)
+        query = "?source=technical-standard"
+        response = self.client.post(
+            f"/repository-standards/teams/add-team{query}",
+            data={"name": "New Team", "teams": "new-team"},
+        )
+        self.assertEqual(
+            response.location, "/repository-standards/technical-standard/teams/34"
+        )
+        response = self.client.post(
+            f"/repository-standards/teams/12/edit{query}",
+            data={"name": "Team", "teams": "example-team"},
+        )
+        self.assertEqual(
+            response.location, "/repository-standards/technical-standard/teams/12"
+        )
+        self.client.get(f"/repository-standards/teams/12/edit{query}")
+        self.assertEqual(
+            self.render_template.call_args.kwargs["delete_url"],
+            f"/repository-standards/teams/12/delete{query}",
+        )
+        response = self.client.post(f"/repository-standards/teams/12/delete{query}")
+        self.assertEqual(
+            response.location, "/repository-standards/technical-standard/teams"
+        )
+
+    def test_legacy_or_unknown_source_keeps_legacy_team_redirects(self):
+        self.owner_service.find_by_name.return_value = []
+        self.owner_service.add_team_owner.return_value = SimpleNamespace(id=34)
+        for query in ("", "?source=https://evil.example", "?source=legacy"):
+            with self.subTest(query=query):
+                response = self.client.post(
+                    f"/repository-standards/teams/add-team{query}",
+                    data={"name": "New Team", "teams": "new-team"},
+                )
+                self.assertEqual(response.location, "/repository-standards/teams/34")
+                response = self.client.post(
+                    f"/repository-standards/teams/12/edit{query}",
+                    data={"name": "Team", "teams": "example-team"},
+                )
+                self.assertEqual(response.location, "/repository-standards/teams/12")
+                self.client.get(f"/repository-standards/teams/12/edit{query}")
+                self.assertEqual(
+                    self.render_template.call_args.kwargs["delete_url"],
+                    "/repository-standards/teams/12/delete",
+                )
+                response = self.client.post(
+                    f"/repository-standards/teams/12/delete{query}"
+                )
+                self.assertEqual(response.location, "/repository-standards/teams")
 
     def test_add_team_is_not_treated_as_an_owner_id(self):
         response = self.client.get("/repository-standards/teams/add-team")

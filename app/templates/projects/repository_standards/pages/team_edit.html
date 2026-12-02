@@ -54,7 +54,7 @@
           </div>
         </form>
 
-        <form method="post" action="/repository-standards/teams/{{ owner.id }}/delete">
+        <form method="post" action="{{ delete_url }}">
           {{ govukButton({
             "text": "Delete Team",
             "classes": "govuk-button--warning"
