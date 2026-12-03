@@ -3,7 +3,12 @@ from threading import Barrier, Lock, get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from app.projects.repository_standards.services.github_service import GithubService
+from github.GithubException import UnknownObjectException
+
+from app.projects.repository_standards.services.github_service import (
+    GithubService,
+    RepositoryCollectionError,
+)
 
 MODULE = "app.projects.repository_standards.services.github_service"
 
@@ -76,13 +81,75 @@ class TestGithubService(unittest.TestCase):
         service = GithubService.__new__(GithubService)
         service.organisation_name = "ministryofjustice"
         service._request_coordinator = Mock()
+        service.failed_repositories = []
+        service._max_failures = 0
         worker = Mock()
         worker._collect_repository.side_effect = RuntimeError("Collection failed")
         with patch.object(service, "_new_worker_service", return_value=worker):
-            with self.assertRaisesRegex(RuntimeError, "Collection failed"):
+            with self.assertRaisesRegex(RepositoryCollectionError, "1 failed \\(limit 0\\)"):
                 service._collect_concurrently([SimpleNamespace(name="repo")], [], 3)
         worker.github_client_core_api.close.assert_called_once()
         worker.github_client.session.close.assert_called_once()
+
+    def _service_with_repositories(self, names):
+        service = GithubService.__new__(GithubService)
+        service.organisation_name = "ministryofjustice"
+        service._request_coordinator = Mock(request_count=0, request_seconds=0)
+        service.github_client_core_api = Mock()
+        service.github_client_core_api.get_organization.return_value.get_repos.return_value = [
+            SimpleNamespace(name=name, archived=False, fork=False) for name in names
+        ]
+        return service
+
+    def test_ambiguous_404s_are_counted_as_repository_failures(self):
+        service = self._service_with_repositories(
+            ["inaccessible", "missing-during-lookup", "kept"]
+        )
+        worker = Mock()
+
+        def get_repo(full_name, lazy):
+            if full_name.endswith("/missing-during-lookup"):
+                raise UnknownObjectException(404)
+            return SimpleNamespace(name=full_name.split("/")[1])
+
+        worker.github_client_core_api.get_repo.side_effect = get_repo
+
+        def collect(repo, *args):
+            if repo.name == "inaccessible":
+                raise UnknownObjectException(404)
+            return repo.name
+
+        worker._collect_repository.side_effect = collect
+        with patch.object(service, "_new_worker_service", return_value=worker):
+            result = service.get_repositories(workers=2, max_failure_ratio=0.67)
+
+        self.assertEqual(result, ["kept"])
+        self.assertCountEqual(
+            service.failed_repositories,
+            ["inaccessible", "missing-during-lookup"],
+        )
+        self.assertEqual(
+            worker.github_client_core_api.get_repo.call_count,
+            3,
+        )
+
+    def test_failures_are_skipped_up_to_threshold_then_abort(self):
+        service = self._service_with_repositories(["ok", "broken", "missing-teams"])
+        errors = {
+            "broken": RuntimeError("boom"),
+            "missing-teams": UnknownObjectException(404),
+        }
+
+        def collect(repo, *args):
+            if repo.name in errors:
+                raise errors[repo.name]
+            return repo.name
+
+        with patch.object(service, "_collect_repository", side_effect=collect):
+            self.assertEqual(service.get_repositories(max_failure_ratio=0.7), ["ok"])
+            self.assertEqual(service.failed_repositories, ["broken", "missing-teams"])
+            with self.assertRaisesRegex(RepositoryCollectionError, "2 failed \\(limit 1\\)"):
+                service.get_repositories(max_failure_ratio=0.5)
 
     def test_concurrency_preserves_scope_and_limit(self):
         service = GithubService.__new__(GithubService)

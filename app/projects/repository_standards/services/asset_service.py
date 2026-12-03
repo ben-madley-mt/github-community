@@ -67,15 +67,21 @@ class AssetService:
         self,
         organisations: list[str] | None = None,
         visibility: str | None = None,
+        exclude_names: list[str] | None = None,
     ):
-        self.__asset_repository.remove_stale_assets(organisations, visibility)
+        self.__asset_repository.remove_stale_assets(
+            organisations, visibility, exclude_names
+        )
 
     def remove_stale_relationships(
         self,
         organisations: list[str] | None = None,
         visibility: str | None = None,
+        exclude_names: list[str] | None = None,
     ):
-        self.__asset_repository.remove_stale_relationships(organisations, visibility)
+        self.__asset_repository.remove_stale_relationships(
+            organisations, visibility, exclude_names
+        )
 
 
 def get_asset_service() -> AssetService:

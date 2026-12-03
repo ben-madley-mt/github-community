@@ -6,12 +6,15 @@ metadata:
     {{- include "app.labels" . | nindent 4 }}
 spec:
   schedule: "{{ .Values.app.jobs.map_github_repositories_to_owners.schedule }}"
-  concurrencyPolicy: Replace
+  concurrencyPolicy: Forbid
   failedJobsHistoryLimit: 3
   startingDeadlineSeconds: 300
   successfulJobsHistoryLimit: 1
   jobTemplate:
     spec:
+      # A failed run is not retried: a retry restarts collection from scratch and
+      # would overrun the deadline. The next scheduled run picks up instead.
+      backoffLimit: 0
       activeDeadlineSeconds: {{ .Values.app.jobs.map_github_repositories_to_owners.active_deadline_seconds | default 7200 }}
       template:
         spec:
@@ -60,5 +63,15 @@ spec:
                value: {{ .Values.app.jobs.map_github_repositories_to_owners.repository_visibility | default "public" | quote }}
              - name: GITHUB_REPOSITORY_LIMIT
                value: {{ .Values.app.jobs.map_github_repositories_to_owners.repository_limit | default 1500 | quote }}
+             - name: SENTRY_ENV
+               value: {{ .Values.app.deployment.env.SENTRY_ENV | quote }}
+             {{- with .Values.app.deployment.env.SENTRY_DSN_KEY }}
+             - name: SENTRY_DSN_KEY
+               value: {{ . | quote }}
+             {{- end }}
+             - name: SENTRY_CRON_SCHEDULE
+               value: {{ .Values.app.jobs.map_github_repositories_to_owners.schedule | quote }}
+             - name: SENTRY_CRON_MAX_RUNTIME_MINUTES
+               value: {{ div (.Values.app.jobs.map_github_repositories_to_owners.active_deadline_seconds | default 7200) 60 | quote }}
 
           restartPolicy: Never

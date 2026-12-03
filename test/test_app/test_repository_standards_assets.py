@@ -149,6 +149,29 @@ class TestOrganisationAssetIdentity(unittest.TestCase):
         )
         self.assertEqual(db.session.query(Asset).count(), 3)
 
+    def test_cleanup_keeps_assets_and_relationships_of_excluded_repositories(self):
+        owner = Owner(name="team", type=OwnerTypes(name="TEAM"), config={})
+        db.session.add(owner)
+        stale = datetime.now() - timedelta(days=2)
+        assets = {
+            name: self.repository.add_asset(name, "REPOSITORY", {})
+            for name in ("failed", "deleted")
+        }
+        for asset in assets.values():
+            asset.last_updated = stale
+            db.session.add(
+                Relationship(owner=owner, asset=asset, type="OTHER", last_updated=stale)
+            )
+        db.session.commit()
+
+        self.service.remove_stale_relationships(["ministryofjustice"], "all", ["failed"])
+        self.service.remove_stale_assets(["ministryofjustice"], "all", ["failed"])
+
+        self.assertEqual(db.session.query(Asset).all(), [assets["failed"]])
+        self.assertEqual(
+            [r.asset for r in db.session.query(Relationship).all()], [assets["failed"]]
+        )
+
     def test_owner_update_preserves_configured_organisation_and_prefix(self):
         owner_type = OwnerTypes(name="TEAM")
         owner = Owner(

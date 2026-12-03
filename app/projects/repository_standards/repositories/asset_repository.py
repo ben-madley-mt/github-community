@@ -232,12 +232,15 @@ class AssetRepository:
         self,
         organisations: list[str] | None = None,
         visibility: str | None = None,
+        exclude_names: list[str] | None = None,
     ):
         stale_assets = self.db_session.query(Asset).filter(
             Asset.last_updated < datetime.today() - timedelta(days=1)
         )
         if organisations is not None:
             stale_assets = stale_assets.filter(Asset.organisation.in_(organisations))
+        if exclude_names:
+            stale_assets = stale_assets.filter(Asset.name.not_in(exclude_names))
         if visibility is not None and visibility != "all":
             stale_assets = stale_assets.filter(
                 Asset.data["basic"]["visibility"].as_string() == visibility
@@ -253,15 +256,24 @@ class AssetRepository:
         self,
         organisations: list[str] | None = None,
         visibility: str | None = None,
+        exclude_names: list[str] | None = None,
     ):
         stale_relationships = self.db_session.query(Relationship).filter(
             Relationship.last_updated < datetime.today() - timedelta(days=1)
         )
-        if organisations is not None or (visibility is not None and visibility != "all"):
+        if (
+            organisations is not None
+            or exclude_names
+            or (visibility is not None and visibility != "all")
+        ):
             stale_relationships = stale_relationships.join(Relationship.asset)
             if organisations is not None:
                 stale_relationships = stale_relationships.filter(
                     Asset.organisation.in_(organisations)
+                )
+            if exclude_names:
+                stale_relationships = stale_relationships.filter(
+                    Asset.name.not_in(exclude_names)
                 )
             if visibility is not None and visibility != "all":
                 stale_relationships = stale_relationships.filter(

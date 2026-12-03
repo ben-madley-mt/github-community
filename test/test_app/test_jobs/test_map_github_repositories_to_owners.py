@@ -93,8 +93,8 @@ class TestMain(unittest.TestCase):
         )
         service.update_relationships_with_owner.assert_called_once()
         self.assertEqual(service.remove_stale_assets.call_args_list, [
-            call(["ministryofjustice"], "public"),
-            call(["moj-analytical-services"], "public"),
+            call(["ministryofjustice"], "public", []),
+            call(["moj-analytical-services"], "public", []),
         ])
         second.get_repositories.assert_called_once_with(
             workers=1, visibility="public", limit=1499
@@ -112,10 +112,10 @@ class TestMain(unittest.TestCase):
                 return [first_repository]
             service.update_asset_by_name.assert_called_once()
             service.remove_stale_assets.assert_called_once_with(
-                ["ministryofjustice"], "public"
+                ["ministryofjustice"], "public", []
             )
             service.remove_stale_relationships.assert_called_once_with(
-                ["ministryofjustice"], "public"
+                ["ministryofjustice"], "public", []
             )
             raise RuntimeError("second org failed")
 
@@ -134,10 +134,10 @@ class TestMain(unittest.TestCase):
             organisation=first_repository.basic.organisation,
         )
         service.remove_stale_assets.assert_called_once_with(
-            ["ministryofjustice"], "public"
+            ["ministryofjustice"], "public", []
         )
         service.remove_stale_relationships.assert_called_once_with(
-            ["ministryofjustice"], "public"
+            ["ministryofjustice"], "public", []
         )
 
     def test_capped_collection_does_not_cleanup_or_contact_unscanned_org(
@@ -160,6 +160,34 @@ class TestMain(unittest.TestCase):
         mock_asset_service.return_value.update_asset_by_name.assert_called_once()
         mock_asset_service.return_value.remove_stale_assets.assert_not_called()
         mock_asset_service.return_value.remove_stale_relationships.assert_not_called()
+
+    def test_failed_repositories_are_kept_and_skipped_repositories_count_towards_cap(
+        self, mock_owner_service, mock_asset_service, mock_github_service
+    ):
+        mock_owner_service.return_value.find_all.return_value = []
+        github_service = mock_github_service.return_value
+        github_service.get_repositories.return_value = [MagicMock()]
+        github_service.failed_repositories = ["flaky"]
+        service = mock_asset_service.return_value
+        with self.app.app_context():
+            main()
+        service.remove_stale_assets.assert_called_once_with(
+            ["ministryofjustice"], "public", ["flaky"]
+        )
+        service.remove_stale_relationships.assert_called_once_with(
+            ["ministryofjustice"], "public", ["flaky"]
+        )
+
+        service.reset_mock()
+        github_service.failed_repositories = ["flaky", "gone"]
+        with (
+            patch(
+                "app.projects.repository_standards.jobs.map_github_repositories_to_owners.app_config.github.repository_limit", 3
+            ),
+            self.app.app_context(),
+        ):
+            main()
+        service.remove_stale_assets.assert_not_called()
 
     def setUp(self):
         installation_id = patch(

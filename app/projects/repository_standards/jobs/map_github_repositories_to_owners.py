@@ -1,6 +1,9 @@
 import logging
+from contextlib import nullcontext
 from time import perf_counter
 from typing import List
+
+from sentry_sdk.crons import monitor
 
 from app.app import create_app
 from app.projects.repository_standards.models.repository_info import RepositoryInfo
@@ -39,6 +42,7 @@ def _save_organisation(
     repositories: List[RepositoryInfo], owners_config,
     asset_service: AssetService, owner_service: OwnerService,
     organisation: str, collection_complete: bool, visibility: str,
+    failed_repositories: list[str] | None = None,
 ):
     assets_by_repository = {}
     for repository in repositories:
@@ -99,8 +103,11 @@ def _save_organisation(
                 asset_service.update_relationships_with_owner(asset, owner, "OTHER")
 
     if collection_complete:
-        asset_service.remove_stale_assets([organisation], visibility)
-        asset_service.remove_stale_relationships([organisation], visibility)
+        # Repositories that errored keep their previous snapshot rather than being
+        # treated as stale.
+        keep = failed_repositories or []
+        asset_service.remove_stale_assets([organisation], visibility, keep)
+        asset_service.remove_stale_relationships([organisation], visibility, keep)
 
 
 def main():
@@ -142,10 +149,12 @@ def main():
             visibility=visibility,
             limit=remaining_limit,
         )
+        failed_repositories = list(github_service.failed_repositories)
+        attempted_count = len(repositories) + len(failed_repositories)
         collection_elapsed = perf_counter() - collection_started
         collection_seconds += collection_elapsed
-        repository_count += len(repositories)
-        collection_complete = len(repositories) < remaining_limit
+        repository_count += attempted_count
+        collection_complete = attempted_count < remaining_limit
         if not collection_complete:
             logger.warning(
                 "Repository cap reached for organisation=%s; skipping stale cleanup",
@@ -159,6 +168,7 @@ def main():
         _save_organisation(
             repositories, owners_config, asset_service, owner_service,
             installation.organisation, collection_complete, visibility,
+            failed_repositories,
         )
         mapping_elapsed = perf_counter() - mapping_started
         mapping_seconds += mapping_elapsed
@@ -175,7 +185,25 @@ def main():
     logger.info("Complete!")
 
 
+def _sentry_monitor():
+    """Reports start/finish check-ins so Sentry alerts on failed, overrunning or
+    missed runs. A no-op when Sentry is not configured."""
+    if not app_config.sentry.cron_schedule:
+        return nullcontext()
+    return monitor(
+        monitor_slug="map-github-repositories-to-owners-job",
+        monitor_config={
+            "schedule": {"type": "crontab", "value": app_config.sentry.cron_schedule},
+            "timezone": "UTC",
+            "checkin_margin": 10,
+            "max_runtime": app_config.sentry.cron_max_runtime_minutes,
+            "failure_issue_threshold": 1,
+            "recovery_threshold": 1,
+        },
+    )
+
+
 if __name__ == "__main__":
     app = create_app()
-    with app.app_context():
+    with app.app_context(), _sentry_monitor():
         main()

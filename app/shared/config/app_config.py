@@ -90,6 +90,11 @@ app_config = SimpleNamespace(
         ),
     ),
     sentry=SimpleNamespace(
-        dsn_key=__get_env_var("SENTRY_DSN_KEY"), environment=__get_env_var("SENTRY_ENV")
+        dsn_key=__get_env_var("SENTRY_DSN_KEY"),
+        environment=__get_env_var("SENTRY_ENV"),
+        cron_schedule=__get_env_var("SENTRY_CRON_SCHEDULE"),
+        cron_max_runtime_minutes=int(
+            __get_env_var("SENTRY_CRON_MAX_RUNTIME_MINUTES") or "300"
+        ),
     ),
 )

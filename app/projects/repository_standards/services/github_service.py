@@ -23,6 +23,12 @@ from app.projects.repository_standards.models.repository_info import (
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_MAX_FAILURE_RATIO = 0.02
+
+
+class RepositoryCollectionError(RuntimeError):
+    pass
+
 
 class GithubService:
     def __init__(
@@ -36,6 +42,8 @@ class GithubService:
         self._credentials = (app_client_id, app_private_key, app_installation_id)
         self._request_coordinator = request_coordinator or GitHubRequestCoordinator()
         self.organisation_name = organisation_name
+        self.failed_repositories: list[str] = []
+        self._max_failures = 0
         app_auth = Auth.AppAuth(app_client_id, app_private_key)
         app_installation_auth = app_auth.get_installation_auth(app_installation_id)
         self.github_client_core_api: Github = Github(
@@ -161,6 +169,7 @@ class GithubService:
         ],
         workers: int = 1,
         visibility: str = "public",
+        max_failure_ratio: float = DEFAULT_MAX_FAILURE_RATIO,
     ) -> List[RepositoryInfo]:
         if not 1 <= workers <= 8:
             raise ValueError("GitHub collection workers must be between 1 and 8")
@@ -196,6 +205,8 @@ class GithubService:
             "GitHub collection: workers=%s repositories=%s discovery=%.2fs",
             workers, len(repositories_to_check), perf_counter() - started,
         )
+        self.failed_repositories = []
+        self._max_failures = int(len(repositories_to_check) * max_failure_ratio)
         if workers > 1:
             response = self._collect_concurrently(
                 repositories_to_check, teams_to_ignore, workers
@@ -207,14 +218,43 @@ class GithubService:
             logger.info(
                 f"Processing Repository: [ {repo.name} ] {counter}/{len(repositories_to_check)}"
             )
-            response.append(
-                self._collect_repository(
-                    repo, teams_to_ignore, team_parent_cache, team_maintainer_count_cache
-                )
+            result = self._try_collect_repository(
+                self, repo, repo.name, teams_to_ignore,
+                team_parent_cache, team_maintainer_count_cache,
             )
+            if self._record_outcome(repo.name, result):
+                response.append(result)
             counter += 1
         self._log_collection_summary(started, workers, len(response))
         return response
+
+    def _try_collect_repository(
+        self, worker, repo, repository_name, teams_to_ignore, parents, maintainers
+    ):
+        """Collect one repository without raising, so a single bad repository
+        cannot abort the whole run. Returns the RepositoryInfo or the exception
+        that caused the failure."""
+        try:
+            return worker._collect_repository(repo, teams_to_ignore, parents, maintainers)
+        except Exception as error:
+            logger.warning(
+                "Failed to collect repository %s", repository_name, exc_info=True
+            )
+            return error
+
+    def _record_outcome(self, repository_name, result) -> bool:
+        """Returns True if the result is a collected repository; otherwise records
+        the skip and raises once the failure threshold is exceeded."""
+        if isinstance(result, Exception):
+            self.failed_repositories.append(repository_name)
+            if len(self.failed_repositories) > self._max_failures:
+                raise RepositoryCollectionError(
+                    f"Too many repository collection failures for "
+                    f"{self.organisation_name}: {len(self.failed_repositories)} failed "
+                    f"(limit {self._max_failures}): {self.failed_repositories}"
+                ) from result
+            return False
+        return True
 
     def _log_collection_summary(self, started, workers, count):
         coordinator = getattr(self, "_request_coordinator", None)
@@ -225,6 +265,12 @@ class GithubService:
             coordinator.request_count if coordinator else 0,
             coordinator.request_seconds if coordinator else 0,
         )
+        if self.failed_repositories:
+            logger.warning(
+                "Skipped repositories that failed collection (%s/%s allowed): %s",
+                len(self.failed_repositories), self._max_failures,
+                self.failed_repositories,
+            )
 
     def _collect_concurrently(self, repositories, teams_to_ignore, workers):
         worker_state = local()
@@ -241,16 +287,23 @@ class GithubService:
                     worker_services.append(worker_state.service)
             worker = worker_state.service
             self._request_coordinator.wait()
-            repo = worker.github_client_core_api.get_repo(
-                f"{self.organisation_name}/{repository_name}", lazy=True
-            )
             logger.info(
                 "Processing Repository: [ %s ] %s/%s",
                 repository_name, index, len(repositories),
             )
-            return worker._collect_repository(
-                repo, teams_to_ignore, worker_state.parents, worker_state.maintainers
-            )
+            try:
+                repo = worker.github_client_core_api.get_repo(
+                    f"{self.organisation_name}/{repository_name}", lazy=True
+                )
+                return self._try_collect_repository(
+                    worker, repo, repository_name, teams_to_ignore,
+                    worker_state.parents, worker_state.maintainers,
+                )
+            except Exception as error:
+                logger.warning(
+                    "Failed to collect repository %s", repository_name, exc_info=True
+                )
+                return error
 
         try:
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="github-collector") as executor:
@@ -259,15 +312,20 @@ class GithubService:
                     for index, repo in enumerate(repositories)
                 }
                 results = {}
+                completed = 0
                 try:
                     for future in as_completed(futures):
-                        results[futures[future]] = future.result()
-                        logger.info("Repository collection progress: %s/%s complete", len(results), len(repositories))
+                        index = futures[future]
+                        result = future.result()
+                        if self._record_outcome(repositories[index].name, result):
+                            results[index] = result
+                        completed += 1
+                        logger.info("Repository collection progress: %s/%s complete", completed, len(repositories))
                 except Exception:
                     for future in futures:
                         future.cancel()
                     raise
-                return [results[index] for index in range(len(repositories))]
+                return [results[index] for index in sorted(results)]
         finally:
             for worker in worker_services:
                 worker.github_client_core_api.close()
