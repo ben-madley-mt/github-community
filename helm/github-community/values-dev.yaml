@@ -29,6 +29,7 @@ app:
     map_github_repositories_to_owners:
       schedule: "0 3 * * *"
       workers: 3
+      batch_size: 100
       repository_visibility: all
       repository_limit: 10000
       active_deadline_seconds: 18000

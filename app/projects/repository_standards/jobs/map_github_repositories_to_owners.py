@@ -38,76 +38,70 @@ def contains_one_or_more(values: list[str], lists_to_check: list[list[str]]) -> 
     return found
 
 
-def _save_organisation(
-    repositories: List[RepositoryInfo], owners_config,
-    asset_service: AssetService, owner_service: OwnerService,
-    organisation: str, collection_complete: bool, visibility: str,
-    failed_repositories: list[str] | None = None,
+def _resolve_owners(owners_config, owner_service: OwnerService, organisation: str):
+    resolved = []
+    for owner_config in owners_config:
+        if owner_config.config.organisation != organisation:
+            continue
+        owners = owner_service.find_by_name(owner_config.name)
+        if not owners:
+            logger.error(f"Owner [ {owner_config.name} ] not found")
+            continue
+        resolved.append((owner_config, owners[0]))
+    return resolved
+
+
+def _relationship_type(repository: RepositoryInfo, owner_config) -> str | None:
+    if contains_one_or_more(
+        owner_config.config.teams,
+        [
+            repository.access.teams_with_admin,
+            repository.access.teams_with_admin_parents,
+        ],
+    ):
+        return "ADMIN_ACCESS"
+    repository_name_starts_with_prefix = (
+        repository.basic.name.startswith(owner_config.config.prefix)
+        if owner_config.config.prefix
+        else False
+    )
+    if (
+        contains_one_or_more(
+            owner_config.config.teams,
+            [repository.access.teams, repository.access.teams_parents],
+        )
+        or repository_name_starts_with_prefix
+    ):
+        return "OTHER"
+    return None
+
+
+def _save_batch(
+    repositories: List[RepositoryInfo], owners, asset_service: AssetService
 ):
-    assets_by_repository = {}
     for repository in repositories:
-        key = (repository.basic.organisation, repository.basic.name)
-        assets_by_repository[key] = asset_service.update_asset_by_name(
+        logger.debug(f"Mapping Repository [ {repository.basic.name} ]")
+        asset = asset_service.update_asset_by_name(
             repository.basic.name,
             repository.to_dict(),
             organisation=repository.basic.organisation,
         )
-
-    for owner_config in owners_config:
-        if owner_config.config.organisation != organisation:
-            continue
-        logger.info(f"Mapping Repositories for Owner [ {owner_config.name} ]")
-
-        owners = owner_service.find_by_name(owner_config.name)
-        if not owners or len(owners) == 0:
-            logger.error(f"Owner [ {owner_config.name} ] not found")
-            continue
-        owner = owners[0]
-
-        for repository in repositories:
-            logger.debug(f"Mapping Repository [ {repository.basic.name} ]")
-
+        for owner_config, owner in owners:
             if repository.basic.organisation != owner_config.config.organisation:
                 continue
+            relationship = _relationship_type(repository, owner_config)
+            if relationship:
+                asset_service.update_relationships_with_owner(asset, owner, relationship)
 
-            asset = assets_by_repository[
-                (repository.basic.organisation, repository.basic.name)
-            ]
 
-            repository_name_starts_with_prefix = (
-                repository.basic.name.startswith(owner_config.config.prefix)
-                if owner_config.config.prefix
-                else False
-            )
-
-            if contains_one_or_more(
-                owner_config.config.teams,
-                [
-                    repository.access.teams_with_admin,
-                    repository.access.teams_with_admin_parents,
-                ],
-            ):
-                asset_service.update_relationships_with_owner(
-                    asset, owner, "ADMIN_ACCESS"
-                )
-            elif (
-                contains_one_or_more(
-                    owner_config.config.teams,
-                    [
-                        repository.access.teams,
-                        repository.access.teams_parents,
-                    ],
-                )
-                or repository_name_starts_with_prefix
-            ):
-                asset_service.update_relationships_with_owner(asset, owner, "OTHER")
-
-    if collection_complete:
-        # Repositories that errored keep their previous snapshot rather than being
-        # treated as stale.
-        keep = failed_repositories or []
-        asset_service.remove_stale_assets([organisation], visibility, keep)
-        asset_service.remove_stale_relationships([organisation], visibility, keep)
+def _remove_stale(
+    asset_service: AssetService, organisation: str, visibility: str,
+    failed_repositories: list[str],
+):
+    # Repositories that errored keep their previous snapshot rather than being
+    # treated as stale.
+    asset_service.remove_stale_assets([organisation], visibility, failed_repositories)
+    asset_service.remove_stale_relationships([organisation], visibility, failed_repositories)
 
 
 def main():
@@ -137,6 +131,19 @@ def main():
             )
             break
         logger.info("Organization collection starting: organisation=%s", installation.organisation)
+        owners = _resolve_owners(owners_config, owner_service, installation.organisation)
+        saved = {"repositories": 0, "seconds": 0.0}
+
+        def save_batch(batch: List[RepositoryInfo]):
+            batch_started = perf_counter()
+            _save_batch(batch, owners, asset_service)
+            saved["repositories"] += len(batch)
+            saved["seconds"] += perf_counter() - batch_started
+            logger.info(
+                "Saved batch: organisation=%s batch=%s saved=%s",
+                installation.organisation, len(batch), saved["repositories"],
+            )
+
         collection_started = perf_counter()
         github_service = GithubService(
             app_config.github.app.client_id,
@@ -148,10 +155,12 @@ def main():
             workers=app_config.github.collection_workers,
             visibility=visibility,
             limit=remaining_limit,
+            on_batch=save_batch,
+            batch_size=app_config.github.collection_batch_size,
         )
         failed_repositories = list(github_service.failed_repositories)
         attempted_count = len(repositories) + len(failed_repositories)
-        collection_elapsed = perf_counter() - collection_started
+        collection_elapsed = perf_counter() - collection_started - saved["seconds"]
         collection_seconds += collection_elapsed
         repository_count += attempted_count
         collection_complete = attempted_count < remaining_limit
@@ -164,17 +173,16 @@ def main():
             "Organization collection complete: organisation=%s repositories=%s elapsed=%.2fs",
             installation.organisation, len(repositories), collection_elapsed,
         )
-        mapping_started = perf_counter()
-        _save_organisation(
-            repositories, owners_config, asset_service, owner_service,
-            installation.organisation, collection_complete, visibility,
-            failed_repositories,
-        )
-        mapping_elapsed = perf_counter() - mapping_started
+        cleanup_started = perf_counter()
+        if collection_complete:
+            _remove_stale(
+                asset_service, installation.organisation, visibility, failed_repositories
+            )
+        mapping_elapsed = saved["seconds"] + perf_counter() - cleanup_started
         mapping_seconds += mapping_elapsed
         logger.info(
             "Organization save complete: organisation=%s repositories=%s cleanup=%s elapsed=%.2fs",
-            installation.organisation, len(repositories), collection_complete, mapping_elapsed,
+            installation.organisation, saved["repositories"], collection_complete, mapping_elapsed,
         )
 
     logger.info(

@@ -59,6 +59,8 @@ spec:
                value: "1"
              - name: GITHUB_COLLECTION_WORKERS
                value: {{ .Values.app.jobs.map_github_repositories_to_owners.workers | default 1 | quote }}
+             - name: GITHUB_COLLECTION_BATCH_SIZE
+               value: {{ .Values.app.jobs.map_github_repositories_to_owners.batch_size | default 100 | quote }}
              - name: GITHUB_REPOSITORY_VISIBILITY
                value: {{ .Values.app.jobs.map_github_repositories_to_owners.repository_visibility | default "public" | quote }}
              - name: GITHUB_REPOSITORY_LIMIT

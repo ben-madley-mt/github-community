@@ -1,5 +1,5 @@
 import unittest
-from threading import Barrier, Lock, get_ident
+from threading import Barrier, Event, Lock, get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
@@ -151,6 +151,89 @@ class TestGithubService(unittest.TestCase):
             with self.assertRaisesRegex(RepositoryCollectionError, "2 failed \\(limit 1\\)"):
                 service.get_repositories(max_failure_ratio=0.5)
 
+    def test_batches_are_flushed_at_size_and_at_end(self):
+        names = ["a", "b", "c", "d", "e"]
+        for workers in (1, 3):
+            with self.subTest(workers=workers):
+                service = self._service_with_repositories(names)
+                worker = Mock()
+                worker.github_client_core_api.get_repo.side_effect = (
+                    lambda full_name, lazy: SimpleNamespace(name=full_name.split("/")[1])
+                )
+                worker._collect_repository.side_effect = lambda repo, *args: repo.name
+                batches = []
+                with (
+                    patch.object(service, "_collect_repository", side_effect=lambda repo, *args: repo.name),
+                    patch.object(service, "_new_worker_service", return_value=worker),
+                ):
+                    result = service.get_repositories(
+                        workers=workers, on_batch=batches.append, batch_size=2
+                    )
+                self.assertEqual([len(batch) for batch in batches], [2, 2, 1])
+                self.assertCountEqual(sum(batches, []), names)
+                self.assertEqual(result, names)
+
+    def test_concurrent_threshold_abort_flushes_before_waiting_for_workers(self):
+        service = self._service_with_repositories(["ok", "bad1", "bad2", "slow"])
+        ok_recorded, flushed = Event(), Event()
+        slow_saw_flush = []
+        record_outcome = service._record_outcome
+
+        def record(name, result):
+            outcome = record_outcome(name, result)
+            if name == "ok":
+                ok_recorded.set()
+            return outcome
+
+        def collect(repo, *args):
+            if repo.name == "slow":
+                slow_saw_flush.append(flushed.wait(timeout=5))
+                return repo.name
+            if repo.name.startswith("bad"):
+                ok_recorded.wait(timeout=5)
+                raise RuntimeError("boom")
+            return repo.name
+
+        worker = Mock()
+        worker.github_client_core_api.get_repo.side_effect = (
+            lambda full_name, lazy: SimpleNamespace(name=full_name.split("/")[1])
+        )
+        worker._collect_repository.side_effect = collect
+        batches = []
+
+        def on_batch(batch):
+            batches.append(batch)
+            flushed.set()
+
+        with (
+            patch.object(service, "_record_outcome", side_effect=record),
+            patch.object(service, "_new_worker_service", return_value=worker),
+            self.assertRaises(RepositoryCollectionError),
+        ):
+            service.get_repositories(
+                workers=4, max_failure_ratio=0.25, on_batch=on_batch, batch_size=100
+            )
+        self.assertEqual(batches, [["ok"]])
+        self.assertEqual(slow_saw_flush, [True])
+
+    def test_collected_repositories_are_flushed_before_threshold_abort(self):
+        service = self._service_with_repositories(["ok", "broken", "also-broken"])
+
+        def collect(repo, *args):
+            if repo.name != "ok":
+                raise RuntimeError("boom")
+            return repo.name
+
+        batches = []
+        with (
+            patch.object(service, "_collect_repository", side_effect=collect),
+            self.assertRaises(RepositoryCollectionError),
+        ):
+            service.get_repositories(
+                max_failure_ratio=0.5, on_batch=batches.append, batch_size=100
+            )
+        self.assertEqual(batches, [["ok"]])
+
     def test_concurrency_preserves_scope_and_limit(self):
         service = GithubService.__new__(GithubService)
         service.organisation_name = "ministryofjustice"
@@ -167,7 +250,7 @@ class TestGithubService(unittest.TestCase):
             self.assertEqual(
                 service.get_repositories(limit=1, workers=3, visibility="all"), ["result"]
             )
-        collect.assert_called_once_with([repositories[2]], unittest.mock.ANY, 3)
+        collect.assert_called_once_with([repositories[2]], unittest.mock.ANY, 3, unittest.mock.ANY)
         service.github_client_core_api.get_organization.return_value.get_repos.assert_called_once_with(
             type="all"
         )

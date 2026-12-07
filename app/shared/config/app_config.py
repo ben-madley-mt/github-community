@@ -68,6 +68,7 @@ app_config = SimpleNamespace(
     ),
     github=SimpleNamespace(
         collection_workers=int(__get_env_var("GITHUB_COLLECTION_WORKERS") or "1"),
+        collection_batch_size=int(__get_env_var("GITHUB_COLLECTION_BATCH_SIZE") or "100"),
         repository_stats_team_access_workers=int(
             __get_env_var("REPOSITORY_STATS_TEAM_ACCESS_WORKERS") or "1"
         ),

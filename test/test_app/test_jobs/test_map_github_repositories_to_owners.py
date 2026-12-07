@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import ANY, MagicMock, call, patch
 from app.projects.repository_standards.jobs.map_github_repositories_to_owners import (
     main,
 )
@@ -19,6 +19,16 @@ from app.projects.repository_standards.models.owner import OwnerConfig
 test_owner_id = 1
 
 
+def _collects(repositories):
+    """Stands in for GithubService.get_repositories, handing everything to
+    on_batch as a single batch."""
+    def get_repositories(**kwargs):
+        if repositories:
+            kwargs["on_batch"](repositories)
+        return repositories
+    return get_repositories
+
+
 @patch(
     "app.projects.repository_standards.jobs.map_github_repositories_to_owners.GithubService"
 )
@@ -29,7 +39,7 @@ class TestMain(unittest.TestCase):
         self, mock_owner_service, mock_asset_service, mock_github_service
     ):
         mock_owner_service.return_value.find_all.return_value = []
-        mock_github_service.return_value.get_repositories.return_value = [MagicMock()]
+        mock_github_service.return_value.get_repositories.side_effect = _collects([MagicMock()])
         mock_asset_service.return_value.update_asset_by_name.side_effect = RuntimeError("database write failed")
         with (
             patch(
@@ -67,8 +77,8 @@ class TestMain(unittest.TestCase):
         mock_owner_service.return_value.find_all.return_value = [owner]
         mock_owner_service.return_value.find_by_name.return_value = [owner]
         first, second = MagicMock(), MagicMock()
-        first.get_repositories.return_value = [repositories[0]]
-        second.get_repositories.return_value = [repositories[1]]
+        first.get_repositories.side_effect = _collects([repositories[0]])
+        second.get_repositories.side_effect = _collects([repositories[1]])
         mock_github_service.side_effect = [first, second]
         with (
             patch(
@@ -97,7 +107,7 @@ class TestMain(unittest.TestCase):
             call(["moj-analytical-services"], "public", []),
         ])
         second.get_repositories.assert_called_once_with(
-            workers=1, visibility="public", limit=1499
+            workers=1, visibility="public", limit=1499, on_batch=ANY, batch_size=100
         )
 
     def test_second_org_failure_preserves_first_org_saves_before_second_starts(
@@ -109,6 +119,7 @@ class TestMain(unittest.TestCase):
 
         def collect(**kwargs):
             if mock_github_service.return_value.get_repositories.call_count == 1:
+                kwargs["on_batch"]([first_repository])
                 return [first_repository]
             service.update_asset_by_name.assert_called_once()
             service.remove_stale_assets.assert_called_once_with(
@@ -144,7 +155,7 @@ class TestMain(unittest.TestCase):
         self, mock_owner_service, mock_asset_service, mock_github_service
     ):
         mock_owner_service.return_value.find_all.return_value = []
-        mock_github_service.return_value.get_repositories.return_value = [MagicMock()]
+        mock_github_service.return_value.get_repositories.side_effect = _collects([MagicMock()])
         with (
             patch(
                 "app.projects.repository_standards.jobs.map_github_repositories_to_owners.app_config.github.repository_standards_orgs",
@@ -166,7 +177,7 @@ class TestMain(unittest.TestCase):
     ):
         mock_owner_service.return_value.find_all.return_value = []
         github_service = mock_github_service.return_value
-        github_service.get_repositories.return_value = [MagicMock()]
+        github_service.get_repositories.side_effect = _collects([MagicMock()])
         github_service.failed_repositories = ["flaky"]
         service = mock_asset_service.return_value
         with self.app.app_context():
@@ -204,6 +215,27 @@ class TestMain(unittest.TestCase):
         with self.app.app_context():
             db.create_all()
 
+    def test_batches_saved_before_collection_abort_are_kept_without_cleanup(
+        self, mock_owner_service, mock_asset_service, mock_github_service
+    ):
+        mock_owner_service.return_value.find_all.return_value = []
+        saved_before_abort = [MagicMock(), MagicMock()]
+
+        def collect(**kwargs):
+            kwargs["on_batch"](saved_before_abort)
+            raise RuntimeError("Too many repository collection failures")
+
+        mock_github_service.return_value.get_repositories.side_effect = collect
+        service = mock_asset_service.return_value
+        with (
+            self.app.app_context(),
+            self.assertRaisesRegex(RuntimeError, "Too many"),
+        ):
+            main()
+        self.assertEqual(service.update_asset_by_name.call_count, 2)
+        service.remove_stale_assets.assert_not_called()
+        service.remove_stale_relationships.assert_not_called()
+
     def test_collection_failure_does_not_write_or_clean_up_assets(
         self, mock_owner_service, mock_asset_service, mock_github_service
     ):
@@ -216,7 +248,7 @@ class TestMain(unittest.TestCase):
         ):
             main()
         mock_github_service.return_value.get_repositories.assert_called_once_with(
-            workers=3, visibility="public", limit=1500
+            workers=3, visibility="public", limit=1500, on_batch=ANY, batch_size=100
         )
         mock_asset_service.return_value.update_asset_by_name.assert_not_called()
         mock_asset_service.return_value.remove_stale_assets.assert_not_called()
@@ -244,9 +276,9 @@ class TestMain(unittest.TestCase):
             ),
         )
 
-        mock_github_service.return_value.get_repositories.return_value = [
+        mock_github_service.return_value.get_repositories.side_effect = _collects([
             mock_repository
-        ]
+        ])
         mock_owner_service.return_value.find_all.return_value = [
             OwnerView(
                 id=1,
@@ -275,7 +307,7 @@ class TestMain(unittest.TestCase):
             [call(mock_asset, mock_owner, "ADMIN_ACCESS")]
         )
         mock_github_service.return_value.get_repositories.assert_called_once_with(
-            workers=1, visibility="public", limit=1500
+            workers=1, visibility="public", limit=1500, on_batch=ANY, batch_size=100
         )
 
     def test_collection_scope_is_forwarded_to_github_service(
@@ -309,7 +341,7 @@ class TestMain(unittest.TestCase):
         ):
             main()
         mock_github_service.return_value.get_repositories.assert_called_once_with(
-            workers=3, visibility="all", limit=5000
+            workers=3, visibility="all", limit=5000, on_batch=ANY, batch_size=100
         )
 
     def test_when_parent_team_has_admin_access_then_admin_relationship_created(
@@ -334,9 +366,9 @@ class TestMain(unittest.TestCase):
             ),
         )
 
-        mock_github_service.return_value.get_repositories.return_value = [
+        mock_github_service.return_value.get_repositories.side_effect = _collects([
             mock_repository
-        ]
+        ])
         mock_owner_service.return_value.find_all.return_value = [
             OwnerView(
                 id=1,
@@ -387,9 +419,9 @@ class TestMain(unittest.TestCase):
             ),
         )
 
-        mock_github_service.return_value.get_repositories.return_value = [
+        mock_github_service.return_value.get_repositories.side_effect = _collects([
             mock_repository
-        ]
+        ])
         mock_owner_service.return_value.find_all.return_value = [
             OwnerView(
                 id=1,
@@ -440,9 +472,9 @@ class TestMain(unittest.TestCase):
             ),
         )
 
-        mock_github_service.return_value.get_repositories.return_value = [
+        mock_github_service.return_value.get_repositories.side_effect = _collects([
             mock_repository
-        ]
+        ])
         mock_owner_service.return_value.find_all.return_value = [
             OwnerView(
                 id=1,
@@ -493,9 +525,9 @@ class TestMain(unittest.TestCase):
             ),
         )
 
-        mock_github_service.return_value.get_repositories.return_value = [
+        mock_github_service.return_value.get_repositories.side_effect = _collects([
             mock_repository
-        ]
+        ])
         mock_owner_service.return_value.find_all.return_value = [
             OwnerView(
                 id=1,
@@ -546,9 +578,9 @@ class TestMain(unittest.TestCase):
             ),
         )
 
-        mock_github_service.return_value.get_repositories.return_value = [
+        mock_github_service.return_value.get_repositories.side_effect = _collects([
             mock_repository
-        ]
+        ])
         mock_owner_service.return_value.find_all.return_value = [
             OwnerView(
                 id=1,
