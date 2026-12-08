@@ -36,7 +36,7 @@
           {% set repo_count = counts.get("repo_count", 0) %}
           {% set compliant_count = counts.get("compliant_count", 0) %}
           <tr class="govuk-table__row">
-            <td class="govuk-table__cell">
+            <td class="govuk-table__cell" data-sort-value="{{ owner.name }}">
               <a class="govuk-link govuk-!-font-weight-bold" href="{{ owner_url_prefix }}/{{ owner.id }}">{{ owner.name }}</a>
             </td>
             <td class="govuk-table__cell">{{ repo_count }}</td>
