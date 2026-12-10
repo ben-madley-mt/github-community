@@ -2,6 +2,7 @@ import logging
 from calendar import timegm
 from time import gmtime, sleep
 from typing import Any, Callable, Dict, List
+from urllib.parse import urlsplit
 
 from github import RateLimitExceededException
 
@@ -78,12 +79,26 @@ class GitHubClient(GitHubAppClient):
         org: str,
         base_url: str = "https://api.github.com",
         request_coordinator: GitHubRequestCoordinator | None = None,
+        *,
+        token: str | None = None,
     ):
         self.org = org
         super().__init__(
             app_client_id, app_private_key, app_installation_id,
-            base_url=base_url, request_coordinator=request_coordinator,
+            base_url=base_url, request_coordinator=request_coordinator, token=token,
         )
+
+    def request(self, method: str, path: str, **kwargs):
+        response = super().request(method, path, **kwargs)
+        logger.debug(
+            "GitHub %s %s: HTTP %s; accepted_permissions=%s; request_id=%s",
+            method,
+            urlsplit(path).path,
+            response.status_code,
+            response.headers.get("X-Accepted-GitHub-Permissions"),
+            response.headers.get("X-GitHub-Request-Id"),
+        )
+        return response
 
     def __call(self, method: str, path: str, **kwargs) -> Any:
         return self.request_json(method, path, **kwargs)
@@ -167,7 +182,7 @@ class GitHubClient(GitHubAppClient):
             if not response.ok:
                 raise ValueError(
                     f"Error calling URL: [{url}], Status Code: "
-                    f"[{response.status_code}], Response: {response.text}"
+                    f"[{response.status_code}]"
                 )
 
             alerts.extend(response.json())

@@ -1,14 +1,9 @@
 from typing import List
 from datetime import datetime, timedelta, timezone
 
-from app.projects.repository_standards.config import (
-    repository_compliance_config as legacy,
-)
 from app.projects.repository_standards.models.technical_standard import (
     TechnicalStandardCheck,
-)
-from app.projects.repository_standards.repositories.asset_repository import (
-    RepositoryView,
+    TechnicalStandardInput,
 )
 
 PASS = "pass"
@@ -33,7 +28,7 @@ def _check(
 
 
 def get_all_technical_standard_checks(
-    repository: RepositoryView,
+    repository: TechnicalStandardInput,
 ) -> List[TechnicalStandardCheck]:
     return [
         get_authoritative_owner_check(repository),
@@ -46,6 +41,11 @@ def get_all_technical_standard_checks(
         get_stale_reviews_check(repository),
         get_mit_license_check(repository),
     ]
+
+
+def is_technical_standard_compliant(checks: List[TechnicalStandardCheck]) -> bool:
+    # not_checked is excluded until every check is implemented
+    return all(check.status != FAIL for check in checks)
 
 
 def _unverified_feedback(subject: str) -> str:
@@ -112,7 +112,7 @@ def _review_recommendations(protection, rulesets, settings) -> list[str]:
 
 
 def get_authoritative_owner_check(
-    repository: RepositoryView,
+    repository: TechnicalStandardInput,
 ) -> TechnicalStandardCheck:
     custom_properties_available = getattr(
         repository.data.basic, "custom_properties_available", None
@@ -138,7 +138,9 @@ def get_authoritative_owner_check(
         )
     elif not property_is_set:
         recommendations.append("Set the repository's business-unit custom property.")
-    if not has_admin_team_with_two_maintainers:
+    if not getattr(repository.data.access, "teams_available", True):
+        recommendations.append(_unverified_feedback("Repository team access"))
+    elif not has_admin_team_with_two_maintainers:
         counts = repository.data.access.team_admin_maintainer_counts
         admin_teams = repository.data.access.teams_with_admin
         if any(team not in counts or counts[team] is None for team in admin_teams):
@@ -157,7 +159,7 @@ def get_authoritative_owner_check(
 
 
 def get_branch_protection_enforced_for_admins_check(
-    repository: RepositoryView,
+    repository: TechnicalStandardInput,
 ) -> TechnicalStandardCheck:
     protection = repository.data.default_branch_protection
     rulesets = repository.data.default_branch_ruleset
@@ -212,7 +214,9 @@ def get_branch_protection_enforced_for_admins_check(
     )
 
 
-def get_signed_commits_check(repository: RepositoryView) -> TechnicalStandardCheck:
+def get_signed_commits_check(
+    repository: TechnicalStandardInput,
+) -> TechnicalStandardCheck:
     protection = repository.data.default_branch_protection
     rulesets = repository.data.default_branch_ruleset
 
@@ -281,7 +285,7 @@ def _has_overdue_alerts(alerts, now, deadlines):
 
 
 def get_no_high_critical_security_alerts_check(
-    repository: RepositoryView,
+    repository: TechnicalStandardInput,
     now: datetime | None = None,
 ) -> TechnicalStandardCheck:
     alerts = repository.data.security_alerts
@@ -342,7 +346,7 @@ def get_no_high_critical_security_alerts_check(
 
 
 def get_code_owner_reviews_check(
-    repository: RepositoryView,
+    repository: TechnicalStandardInput,
 ) -> TechnicalStandardCheck:
     protection = repository.data.default_branch_protection
     rulesets = repository.data.default_branch_ruleset
@@ -403,7 +407,7 @@ def get_code_owner_reviews_check(
 
 
 def get_main_default_branch_check(
-    repository: RepositoryView,
+    repository: TechnicalStandardInput,
 ) -> TechnicalStandardCheck:
     status = (
         PASS
@@ -422,7 +426,7 @@ def get_main_default_branch_check(
 
 
 def get_stale_reviews_check(
-    repository: RepositoryView,
+    repository: TechnicalStandardInput,
 ) -> TechnicalStandardCheck:
     protection = repository.data.default_branch_protection
     rulesets = repository.data.default_branch_ruleset
@@ -456,7 +460,7 @@ def get_stale_reviews_check(
     )
 
 
-def get_mit_license_check(repository: RepositoryView) -> TechnicalStandardCheck:
+def get_mit_license_check(repository: TechnicalStandardInput) -> TechnicalStandardCheck:
     license_key = (repository.data.basic.license or "").strip().casefold()
     status = PASS if license_key == "mit" else FAIL
 
@@ -471,7 +475,7 @@ def get_mit_license_check(repository: RepositoryView) -> TechnicalStandardCheck:
 
 
 def get_pull_request_review_protection_check(
-    repository: RepositoryView,
+    repository: TechnicalStandardInput,
 ) -> TechnicalStandardCheck:
     protection = repository.data.default_branch_protection
     ruleset = repository.data.default_branch_ruleset

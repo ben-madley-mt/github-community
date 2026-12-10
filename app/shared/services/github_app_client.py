@@ -189,12 +189,14 @@ class GitHubAppClient:
         request_coordinator: GitHubRequestCoordinator | None = None,
         *,
         timeout: float | tuple[float, float] = REQUEST_TIMEOUT,
+        token: str | None = None,
     ):
         self.timeout = timeout
         self.base_url = base_url.rstrip("/")
         self.app_client_id = app_client_id
         self.app_private_key = app_private_key
         self.app_installation_id = app_installation_id
+        self._fixed_token = token
         self.__token = None
         self.__token_expires_at = datetime.fromtimestamp(0, tz=timezone.utc)
         self.session = requests.Session()
@@ -205,6 +207,8 @@ class GitHubAppClient:
             )
 
     def get_token(self) -> str:
+        if self._fixed_token is not None:
+            return self._fixed_token
         now = datetime.now(timezone.utc)
         if not self.__token or now >= self.__token_expires_at:
             token_data = create_installation_token(

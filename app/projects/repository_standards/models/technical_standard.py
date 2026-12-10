@@ -1,6 +1,14 @@
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional, Protocol
+
+if TYPE_CHECKING:
+    from app.projects.repository_standards.models.repository_info import RepositoryInfo
+
+
+class TechnicalStandardInput(Protocol):
+    @property
+    def data(self) -> "RepositoryInfo": ...
 
 
 @dataclass

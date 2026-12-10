@@ -5,6 +5,7 @@ from flask import g
 from app.projects.repository_standards.config.technical_standard_config import (
     FAIL,
     get_all_technical_standard_checks,
+    is_technical_standard_compliant,
 )
 from app.projects.repository_standards.models.technical_standard import (
     TechnicalStandardReportView,
@@ -49,8 +50,7 @@ class TechnicalStandardService:
 
         return TechnicalStandardReportView(
             name=repository.name,
-            # not_checked is excluded until every check is implemented
-            compliant=all(check.status != FAIL for check in checks),
+            compliant=is_technical_standard_compliant(checks),
             checks=checks,
             authoritative_business_unit_owners=business_unit_owners,
             authoritative_team_owners=team_owners,

@@ -4,12 +4,13 @@ from threading import Lock, local
 from time import perf_counter
 from typing import Callable, List
 
-from github import Auth, Github
+from github import Auth, Github, GithubException, RateLimitExceededException
 from github.Repository import Repository
 from github.Team import Team
 
 from app.projects.repository_standards.clients.github_client import (
     retries_github_rate_limit_exception_at_next_reset_once,
+    GitHubApiError,
     GitHubClient,
 )
 from app.shared.services.github_app_client import (
@@ -24,6 +25,11 @@ from app.projects.repository_standards.models.repository_info import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_FAILURE_RATIO = 0.02
+DEFAULT_IGNORED_TEAMS = (
+    "organisation-security-auditor",
+    "organisation-security-auditor-external",
+    "organisation-security-auditor-architects",
+)
 
 
 class RepositoryCollectionError(RuntimeError):
@@ -60,21 +66,27 @@ class _BatchBuffer:
 class GithubService:
     def __init__(
         self,
-        app_client_id: str,
-        app_private_key: str,
-        app_installation_id: int,
+        app_client_id: str = "",
+        app_private_key: str = "",
+        app_installation_id: int = 0,
         request_coordinator: GitHubRequestCoordinator | None = None,
         organisation_name: str = "ministryofjustice",
+        *,
+        token: str | None = None,
     ) -> None:
         self._credentials = (app_client_id, app_private_key, app_installation_id)
+        self._token = token
         self._request_coordinator = request_coordinator or GitHubRequestCoordinator()
         self.organisation_name = organisation_name
         self.failed_repositories: list[str] = []
         self._max_failures = 0
-        app_auth = Auth.AppAuth(app_client_id, app_private_key)
-        app_installation_auth = app_auth.get_installation_auth(app_installation_id)
+        if token is None:
+            app_auth = Auth.AppAuth(app_client_id, app_private_key)
+            auth = app_auth.get_installation_auth(app_installation_id)
+        else:
+            auth = Auth.Token(token)
         self.github_client_core_api: Github = Github(
-            auth=app_installation_auth,
+            auth=auth,
             retry=CoordinatedGithubRetry(
                 self._request_coordinator, total=3, backoff_factor=1
             ),
@@ -85,6 +97,7 @@ class GithubService:
             app_installation_id=app_installation_id,
             org=self.organisation_name,
             request_coordinator=self._request_coordinator,
+            token=token,
         )
 
     def _new_worker_service(self):
@@ -92,6 +105,32 @@ class GithubService:
             *self._credentials,
             request_coordinator=self._request_coordinator,
             organisation_name=self.organisation_name,
+            token=self._token,
+        )
+
+    def close(self) -> None:
+        try:
+            self.github_client_core_api.close()
+        finally:
+            self.github_client.close()
+
+    @staticmethod
+    def _is_collectable(repository: Repository) -> bool:
+        return not (repository.archived or repository.fork)
+
+    def _find_repository(self, repo_name: str) -> Repository:
+        return self.github_client_core_api.get_organization(
+            self.organisation_name
+        ).get_repo(name=repo_name)
+
+    def get_repository(self, repo_name: str) -> RepositoryInfo | None:
+        repository = self.github_client_core_api.get_repo(
+            f"{self.organisation_name}/{repo_name}"
+        )
+        if not self._is_collectable(repository):
+            return None
+        return self._collect_repository(
+            repository, list(DEFAULT_IGNORED_TEAMS), {}, {}, allow_partial_access=True
         )
 
     @retries_github_rate_limit_exception_at_next_reset_once
@@ -155,33 +194,58 @@ class GithubService:
 
     @retries_github_rate_limit_exception_at_next_reset_once
     def _collect_repository(
-        self, repo, teams_to_ignore, team_parent_cache, team_maintainer_count_cache
+        self, repo, teams_to_ignore, team_parent_cache, team_maintainer_count_cache,
+        *, allow_partial_access: bool = False,
     ) -> RepositoryInfo:
         started = perf_counter()
-        (
-            teams_with_admin_access,
-            teams_with_admin_access_parents,
-            teams_with_any_access,
-            teams_with_any_access_parents,
-        ) = self.__get_teams_with_access(repo, teams_to_ignore, team_parent_cache)
+        teams_available = True
+        try:
+            teams = self.__get_teams_with_access(repo, teams_to_ignore, team_parent_cache)
+        except GithubException as error:
+            if (
+                not allow_partial_access
+                or isinstance(error, RateLimitExceededException)
+                or error.status not in {403, 404}
+            ):
+                raise
+            teams_available = False
+            teams = ([], [], [], [])
+            logger.warning(
+                "GitHub repository team access could not be verified (HTTP %s). "
+                "Use a token that can list repository teams.",
+                error.status,
+            )
+        teams_with_admin_access = teams[0]
         admin_team_maintainer_counts = {}
         for team_slug in teams_with_admin_access:
             if team_slug not in team_maintainer_count_cache:
-                team_maintainer_count_cache[team_slug] = (
-                    self.github_client.get_team_maintainer_count(team_slug)
-                )
+                try:
+                    team_maintainer_count_cache[team_slug] = (
+                        self.github_client.get_team_maintainer_count(team_slug)
+                    )
+                except GitHubApiError as error:
+                    if not allow_partial_access or (
+                        error.status_code != 404
+                        and not (error.status_code == 403 and error.accepted_permissions)
+                    ):
+                        raise
+                    logger.warning(
+                        "Could not verify maintainer count for team %s (HTTP %s).",
+                        team_slug,
+                        error.status_code,
+                    )
+                    continue
             admin_team_maintainer_counts[team_slug] = team_maintainer_count_cache[team_slug]
 
         result = RepositoryInfoFactory.from_github_repo(
             repo,
-            teams_with_admin_access,
-            teams_with_admin_access_parents,
-            teams_with_any_access,
-            teams_with_any_access_parents,
+            *teams,
             self.github_client,
             admin_team_maintainer_counts,
             organisation=self.organisation_name,
         )
+        if not teams_available:
+            result.access.teams_available = False
         logger.info("Collected repository %s in %.2fs", repo.name, perf_counter() - started)
         return result
 
@@ -189,11 +253,7 @@ class GithubService:
         self,
         repo_name: str | None = None,
         limit: int | None = 1500,
-        teams_to_ignore: List[str] = [
-            "organisation-security-auditor",
-            "organisation-security-auditor-external",
-            "organisation-security-auditor-architects",
-        ],
+        teams_to_ignore: List[str] | None = None,
         workers: int = 1,
         visibility: str = "public",
         max_failure_ratio: float = DEFAULT_MAX_FAILURE_RATIO,
@@ -208,6 +268,8 @@ class GithubService:
         if visibility not in {"public", "all"}:
             raise ValueError("Repository visibility must be 'public' or 'all'")
         started = perf_counter()
+        if teams_to_ignore is None:
+            teams_to_ignore = list(DEFAULT_IGNORED_TEAMS)
         response = []
         team_parent_cache = {}
         team_maintainer_count_cache = {}
@@ -219,15 +281,11 @@ class GithubService:
                 ).get_repos(type=visibility)
             )
         else:
-            repositories = [
-                self.github_client_core_api.get_organization(
-                    self.organisation_name
-                ).get_repo(name=repo_name)
-            ]
+            repositories = [self._find_repository(repo_name)]
         repositories_to_check = [
             repository
             for repository in repositories
-            if not (repository.archived or repository.fork)
+            if self._is_collectable(repository)
         ]
         logger.info(f"Total Repositories: [ {len(repositories_to_check)} ]")
         if limit is not None and len(repositories_to_check) > limit:

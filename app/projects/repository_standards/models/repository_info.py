@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass, field
 from typing import List, Optional
 
+from github import GithubException
+
 from app.projects.repository_standards.clients.github_client import (
     GitHubApiError,
     GitHubClient,
@@ -211,7 +213,10 @@ class RepositoryInfoFactory:
         except GitHubApiError as error:
             if (
                 error.status_code != 403
-                or error.message != "Resource not accessible by integration"
+                or error.message not in {
+                    "Resource not accessible by integration",
+                    "Resource not accessible by personal access token",
+                }
             ):
                 raise
             custom_properties = {}
@@ -278,24 +283,16 @@ class RepositoryInfoFactory:
             codeowners_file_valid = False
 
         security_and_analysis = repo.security_and_analysis
+
+        def security_status(setting: str) -> str | None:
+            return getattr(getattr(security_and_analysis, setting, None), "status", None)
+
         security_analysis = SecurityAndAnalysisInfo(
-            secret_scanning_status=getattr(
-                security_and_analysis.secret_scanning, "status", None
-            ),
-            secret_scanning_validity_checks=getattr(
-                security_and_analysis.secret_scanning_validity_checks, "status", None
-            ),
-            push_protection_status=getattr(
-                security_and_analysis.secret_scanning_push_protection, "status", None
-            ),
-            advanced_security=getattr(
-                security_and_analysis.advanced_security, "status", None
-            ),
-            non_provider_patterns=getattr(
-                security_and_analysis.secret_scanning_non_provider_patterns,
-                "status",
-                None,
-            ),
+            secret_scanning_status=security_status("secret_scanning"),
+            secret_scanning_validity_checks=security_status("secret_scanning_validity_checks"),
+            push_protection_status=security_status("secret_scanning_push_protection"),
+            advanced_security=security_status("advanced_security"),
+            non_provider_patterns=security_status("secret_scanning_non_provider_patterns"),
         )
 
         (
@@ -393,7 +390,13 @@ class RepositoryInfoFactory:
                 ),
             )
         except Exception as e:
-            if getattr(e, "status", None) == 404:
+            if getattr(e, "status", None) == 404 and (
+                not isinstance(e, GithubException)
+                or (
+                    isinstance(e.data, dict)
+                    and e.data.get("message") == "Branch not protected"
+                )
+            ):
                 default_branch_protection = BranchProtectionInfo(present=False)
             else:
                 default_branch_protection = None
@@ -552,6 +555,7 @@ class RepositoryAccess:
     teams: List[str]
     teams_parents: List[str]
     team_admin_maintainer_counts: dict[str, int] = field(default_factory=dict)
+    teams_available: bool = True
 
 
 @dataclass

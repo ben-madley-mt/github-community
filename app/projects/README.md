@@ -18,6 +18,51 @@ Unchecked rules do not make the overall result non-compliant. Rule keys derive
 from the technical-standard guidance anchors: the number is removed, `must-have`
 becomes `has`, `has-an` becomes `has`, and hyphens become underscores.
 
+**Batch compliance reports**
+
+Put one repository per line in `repos.txt`. Use a bare repository name for
+`ministryofjustice`, or `organisation/repository` for another organisation.
+Blank lines and lines beginning with `#` are ignored. From the repository root:
+
+```sh
+python3 contrib/repository_compliance_report.py repos.txt
+```
+
+The script needs no extra packages or credentials. It prints the overall status,
+all rule results, and a link to each detailed report. It uses the stored snapshot,
+not a live GitHub scan. Lookups continue after an error; the exit status is `1`
+if any lookup failed or entry was invalid. Non-compliance is a report result,
+not a lookup error.
+
+**Run the current Technical Standard against live GitHub data**
+
+From the repository root, with `uv` installed:
+
+```sh
+uv run --locked python -m contrib.check_repository_compliance ministryofjustice/github-community --verbose
+```
+
+Use `organisation/repository` or just the repository name for `ministryofjustice`.
+The command uses your active `gh` login for `github.com` unless `GH_TOKEN` or
+`GITHUB_TOKEN` is set (in that order). It reads from GitHub without writing
+settings or storing a snapshot. Archived repositories and forks are skipped,
+as in scheduled collection.
+
+The report uses the same checks, status rules, and recommendations as the
+dashboard and ends with the number of checks passed out of the total (e.g.
+`6/9 checks passed`). A normal login may not be able to read branch protection, ruleset
+details, team membership, custom properties, or security alerts. The rules
+can report a failure when they cannot verify a requirement; look for
+"could not be verified" or "unavailable" in the recommendations and check the `--verbose`
+diagnostics before treating it as a confirmed settings issue. Use a token
+with the necessary read access if your normal login is insufficient.
+
+Exit codes: `0` compliant, `1` non-compliant, `2` no report (usage, access,
+or collection error). `--verbose` sends application diagnostics to stderr
+and leaves the report on stdout. Add `logging.getLogger(__name__).debug(...)`
+in the collector or rule code to include additional diagnostics. Avoid
+logging tokens, request headers, or raw security alert data.
+
 **API = `/api/v1/compliant_public_repositories/endpoint/<repo_name>` Link = `/public-report/<repo_name>`**
 [![Standards Icon /api/v1/compliant_public_repositories/endpoint/<repo_name> ]][Standards Link /public-report/<repo-name>]
 
