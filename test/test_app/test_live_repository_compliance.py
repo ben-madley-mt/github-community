@@ -17,7 +17,7 @@ SERVICE = "app.projects.repository_standards.services.github_service"
 
 
 def test_live_cli_runs_dashboard_checks_even_when_gh_cannot_list_teams(
-    monkeypatch, capsys
+    monkeypatch, capsys, caplog
 ):
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
@@ -61,7 +61,14 @@ def test_live_cli_runs_dashboard_checks_even_when_gh_cannot_list_teams(
         }
         rest_client.get_codeowners_errors.return_value = {"errors": []}
         rest_client.get_open_code_scanning_alerts.return_value = []
-        rest_client.get_open_dependabot_alerts.return_value = []
+        rest_client.get_open_dependabot_alerts.return_value = [
+            {
+                "state": "open",
+                "created_at": "2020-01-01T00:00:00Z",
+                "security_advisory": {"severity": severity},
+            }
+            for severity in ("critical", "critical", "high")
+        ]
         rest_client.get_open_secret_scanning_alerts.return_value = []
         rest_client.get_branch_rulesets.return_value = []
         assert cli.main(["example-org/example"]) == 1
@@ -85,7 +92,7 @@ def test_live_cli_runs_dashboard_checks_even_when_gh_cannot_list_teams(
     )
     output = capsys.readouterr()
     assert "example-org/example: NON-COMPLIANT" in output.out
-    assert output.out.splitlines()[-1] == "3/9 checks passed"
+    assert output.out.splitlines()[-1] == "2/9 checks passed"
     reported_checks = [line.strip() for line in output.out.splitlines()
                        if line.startswith("  ") and not line.startswith("    ")]
     assert reported_checks == [
@@ -93,7 +100,15 @@ def test_live_cli_runs_dashboard_checks_even_when_gh_cannot_list_teams(
         for check in dashboard.checks
     ]
     assert "Repository team access could not be verified" in output.out
-    assert "test-token" not in output.out + output.err
+    assert "Could not read classic default branch protection (HTTP 404" in caplog.text
+    assert "repository teams readable: no" not in caplog.text
+    assert "admin teams observed: unknown" in caplog.text
+    assert "classic effective approvals: unknown" in caplog.text
+    assert "Dependabot critical alerts overdue (>72 hours): 2" in caplog.text
+    assert "Dependabot high alerts overdue (>7 days): 1" in caplog.text
+    assert "dependabot sla data incomplete" not in caplog.text
+    assert "Rule 7 failed" not in caplog.text
+    assert "test-token" not in output.out + output.err + caplog.text
 
 
 def test_live_cli_reports_access_error_without_leaking_github_response(

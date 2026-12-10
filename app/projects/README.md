@@ -58,8 +58,13 @@ diagnostics before treating it as a confirmed settings issue. Use a token
 with the necessary read access if your normal login is insufficient.
 
 Exit codes: `0` compliant, `1` non-compliant, `2` no report (usage, access,
-or collection error). `--verbose` sends application diagnostics to stderr
-and leaves the report on stdout. Add `logging.getLogger(__name__).debug(...)`
+or collection error). Failed rules log the observed inputs to stderr by default,
+and failed GitHub requests include HTTP status, accepted permissions, and
+request ID where available. Boolean `no` observations are omitted; `unknown`
+means an input could not be verified. For Dependabot, the log counts confirmed
+overdue alerts by severity and flags incomplete SLA data separately. The report
+and score stay on stdout. Use `--verbose`
+to also see successful collection steps. Add `logging.getLogger(__name__).debug(...)`
 in the collector or rule code to include additional diagnostics. Avoid
 logging tokens, request headers, or raw security alert data.
 

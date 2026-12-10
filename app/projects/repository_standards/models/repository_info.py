@@ -12,6 +12,15 @@ from app.projects.repository_standards.clients.github_client import (
 )
 
 logger = logging.getLogger(__name__)
+collection_failures = logging.getLogger("app.repository_standards.collection_failures")
+
+
+def _log_collection_failure(operation: str, error: Exception) -> None:
+    status = getattr(error, "status_code", None) or getattr(error, "status", None)
+    detail = f"HTTP {status}" if isinstance(status, int) else type(error).__name__
+    if status in {401, 403, 404}:
+        detail += "; GitHub access or feature availability could not be verified"
+    collection_failures.info("Could not %s (%s).", operation, detail)
 
 
 class RepositoryInfoFactory:
@@ -71,7 +80,7 @@ class RepositoryInfoFactory:
                 repo, github_client
             ):
                 return 0, True, []
-            logger.debug("Error getting Code Scanning alerts: %s", error)
+            _log_collection_failure("read Code Scanning alerts", error)
             return None, False, None
 
     @staticmethod
@@ -84,7 +93,7 @@ class RepositoryInfoFactory:
                 and github_client.get_repository_languages(repo.name) == {}
             )
         except Exception as error:
-            logger.debug("Unable to confirm Code Scanning is not applicable: %s", error)
+            _log_collection_failure("verify whether Code Scanning applies", error)
             return False
 
     @staticmethod
@@ -119,7 +128,7 @@ class RepositoryInfoFactory:
             except Exception as error:
                 failed_ids.add(ruleset_id)
                 unknown[rule_type] = True
-                logger.debug("Error getting branch ruleset %s: %s", ruleset_id, error)
+                _log_collection_failure("read branch ruleset details", error)
 
         result = BranchRulesetInfo(enabled=bool(rules))
         reviews = qualifying["pull_request"]
@@ -271,13 +280,13 @@ class RepositoryInfoFactory:
                             and codeowners_errors.get("errors") == []
                         )
                     except Exception as e:
-                        logger.debug("Error validating CODEOWNERS file: %s", e)
+                        _log_collection_failure("validate CODEOWNERS with GitHub", e)
                 break
             except Exception as e:
                 if getattr(e, "status", None) == 404:
                     codeowners_file_present = False
                     continue
-                logger.debug("Error getting CODEOWNERS file: %s", e)
+                _log_collection_failure("read the CODEOWNERS file", e)
                 break
         if codeowners_file_present is False:
             codeowners_file_valid = False
@@ -329,7 +338,7 @@ class RepositoryInfoFactory:
                 for alert in dependabot_alerts
             ]
         except Exception as e:
-            logger.debug("Error getting Dependabot alerts: %s", e)
+            _log_collection_failure("read Dependabot alerts", e)
 
         open_secret_scanning_count = None
         try:
@@ -338,7 +347,7 @@ class RepositoryInfoFactory:
                 alert["state"] == "open" for alert in secret_alerts
             )
         except Exception as error:
-            logger.debug("Secret Scanning collection failed (%s)", type(error).__name__)
+            _log_collection_failure("read Secret Scanning alerts", error)
 
         security_alerts = SecurityAlertsInfo(
             open_high_critical_code_scanning_count=(
@@ -400,7 +409,7 @@ class RepositoryInfoFactory:
                 default_branch_protection = BranchProtectionInfo(present=False)
             else:
                 default_branch_protection = None
-            logger.debug("Error getting default branch protection: %s", e)
+                _log_collection_failure("read classic default branch protection", e)
 
         ruleset_details_by_id = {}
         rulesets_response = None
@@ -414,7 +423,7 @@ class RepositoryInfoFactory:
             )
         except Exception as e:
             default_branch_ruleset = None
-            logger.debug("Error getting default branch rules: %s", e)
+            _log_collection_failure("read effective default branch rules", e)
 
         if rulesets_response is not None:
             try:
@@ -445,9 +454,7 @@ class RepositoryInfoFactory:
                         for ruleset_id in ruleset_ids
                     )
             except Exception as e:
-                logger.debug(
-                    "Error checking all ruleset enforcement and bypasses: %s", e
-                )
+                _log_collection_failure("verify branch ruleset enforcement and bypasses", e)
 
         if default_branch_ruleset is not None:
             default_branch_ruleset.all_rulesets_enforced_without_bypass = (
@@ -461,7 +468,7 @@ class RepositoryInfoFactory:
                     default_branch_ruleset.repository_branch_rulesets_enabled = enabled
                     default_branch_ruleset.repository_branch_rulesets_enforced_without_bypass = enforced
                 except Exception as error:
-                    logger.debug("Error checking repository branch rulesets: %s", error)
+                    _log_collection_failure("verify repository-defined branch rulesets", error)
 
         repository_access = RepositoryAccess(
             teams_with_admin=teams_with_admin,

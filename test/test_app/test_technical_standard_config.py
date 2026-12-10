@@ -224,6 +224,27 @@ class TestSecurityAlertDeadlines(unittest.TestCase):
             self.assertIs(_has_overdue_alerts([alert], now, deadlines), expected)
         self.assertIs(_has_overdue_alerts([{"state": "fixed"}], now, deadlines), False)
 
+    def test_dependabot_evidence_counts_confirmed_overdue_alerts_by_severity(self):
+        now = datetime(2026, 10, 21, tzinfo=timezone.utc)
+        repository = make_security_alerts_repository(0, 0)
+        repository.data.security_alerts.dependabot_alerts = [
+            {"state": state, "severity": severity, "created_at": date}
+            for state, severity, date in (
+                ("open", "critical", "2026-10-17T00:00:00Z"),
+                ("open", "critical", "2026-10-16T00:00:00Z"),
+                ("open", "critical", "2026-10-18T00:00:00Z"),
+                ("open", "high", "2026-10-13T00:00:00Z"),
+                ("open", "high", "2026-10-14T00:00:00Z"),
+                ("fixed", "high", "2026-10-12T00:00:00Z"),
+                ("open", "high", "invalid"),
+            )
+        ]
+        check = get_no_high_critical_security_alerts_check(repository, now)
+        self.assertEqual(check.status, FAIL)
+        self.assertEqual(check.evidence["Dependabot critical alerts overdue (>72 hours)"], 2)
+        self.assertEqual(check.evidence["Dependabot high alerts overdue (>7 days)"], 1)
+        self.assertIs(check.evidence["dependabot_sla_data_incomplete"], True)
+
 
 class TestCheckRecommendations(unittest.TestCase):
     def test_unknown_data_feedback_signposts_support_without_configuration_claims(self):

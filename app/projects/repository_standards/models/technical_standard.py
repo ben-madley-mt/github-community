@@ -19,6 +19,7 @@ class TechnicalStandardCheck:
     description: str
     link_to_guidance: str
     recommendations: List[str] = field(default_factory=list)
+    evidence: dict[str, bool | int | str | None] = field(default_factory=dict)
 
 
 @dataclass

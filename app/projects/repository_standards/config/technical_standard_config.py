@@ -16,6 +16,7 @@ GUIDANCE_URL = "https://octo-documentation.justice.gov.uk/docs/standards/github-
 def _check(
     number: int, name: str, anchor: str, status: str, description: str,
     recommendations: list[str] | None = None,
+    **evidence: bool | int | str | None,
 ) -> TechnicalStandardCheck:
     return TechnicalStandardCheck(
         number=number,
@@ -24,6 +25,7 @@ def _check(
         description=description,
         link_to_guidance=f"{GUIDANCE_URL}#{anchor}",
         recommendations=(recommendations or []) if status == FAIL else [],
+        evidence=evidence if status == FAIL else {},
     )
 
 
@@ -120,9 +122,12 @@ def get_authoritative_owner_check(
     property_is_set = bool(
         (repository.data.basic.business_unit or "").strip()
     )
+    admin_teams = repository.data.access.teams_with_admin
+    counts = repository.data.access.team_admin_maintainer_counts
+    teams_available = getattr(repository.data.access, "teams_available", True)
+    maintainer_counts_incomplete = any(counts.get(team) is None for team in admin_teams)
     has_admin_team_with_two_maintainers = any(
-        (repository.data.access.team_admin_maintainer_counts.get(team, 0) or 0) >= 2
-        for team in repository.data.access.teams_with_admin
+        (counts.get(team, 0) or 0) >= 2 for team in admin_teams
     )
 
     status = (
@@ -138,12 +143,10 @@ def get_authoritative_owner_check(
         )
     elif not property_is_set:
         recommendations.append("Set the repository's business-unit custom property.")
-    if not getattr(repository.data.access, "teams_available", True):
+    if not teams_available:
         recommendations.append(_unverified_feedback("Repository team access"))
     elif not has_admin_team_with_two_maintainers:
-        counts = repository.data.access.team_admin_maintainer_counts
-        admin_teams = repository.data.access.teams_with_admin
-        if any(team not in counts or counts[team] is None for team in admin_teams):
+        if maintainer_counts_incomplete:
             recommendations.append(_unverified_feedback("Admin-team maintainer counts"))
         else:
             recommendations.append("Ensure a team has Admin access and at least two team maintainers.")
@@ -155,6 +158,17 @@ def get_authoritative_owner_check(
         status,
         "The business-unit property is set, and a team with Admin access has at least two maintainers.",
         recommendations,
+        business_unit_property_readable=custom_properties_available,
+        business_unit_set=None if custom_properties_available is False else property_is_set,
+        repository_teams_readable=teams_available,
+        admin_teams_observed=len(admin_teams) if teams_available else None,
+        admin_team_with_two_maintainers=(
+            None
+            if not teams_available or (
+                maintainer_counts_incomplete and not has_admin_team_with_two_maintainers
+            )
+            else has_admin_team_with_two_maintainers
+        ),
     )
 
 
@@ -211,6 +225,10 @@ def get_branch_protection_enforced_for_admins_check(
         status,
         "Classic default branch protection and repository-defined branch rulesets must apply to administrators, with no bypass actors. Inherited organisation and enterprise rulesets are not assessed by this check.",
         recommendations,
+        classic_protection_present=protection.present,
+        classic_applies_to_admins=protection.enforce_admins_enabled,
+        repository_branch_rulesets_present=repository_rulesets_enabled,
+        repository_rulesets_enforced_without_bypass=rulesets.repository_branch_rulesets_enforced_without_bypass,
     )
 
 
@@ -248,40 +266,54 @@ def get_signed_commits_check(
             "Enable Require signed commits "
             "on the default branch using classic protection or an active ruleset with no bypass actors."
         ],
+        classic_protection_present=protection.present,
+        classic_requires_signatures=protection.required_signatures,
+        ruleset_enforces_signatures_without_bypass=rulesets.required_signatures_ruleset_enforced_without_bypass,
     )
 
 
-def _has_overdue_alerts(alerts, now, deadlines):
+def _count_overdue_alerts(alerts, now, deadlines) -> tuple[dict[str, int], bool]:
     if alerts is None:
-        return None
-    unknown = False
+        return {}, True
+    counts: dict[str, int] = {}
+    incomplete = False
     for alert in alerts:
         state = alert.get("state")
-        if state in {"fixed", "dismissed", "resolved", "auto_dismissed"}:
+        if state in ("fixed", "dismissed", "resolved", "auto_dismissed"):
             continue
         if state != "open":
-            unknown = True
+            incomplete = True
             continue
         if isinstance(deadlines, timedelta):
+            severity = "all"
             deadline = deadlines
         else:
-            severity = (alert.get("severity") or "").lower()
+            raw_severity = alert.get("severity")
+            if not isinstance(raw_severity, str):
+                incomplete = True
+                continue
+            severity = raw_severity.lower()
             if severity in {"low", "medium"}:
                 continue
             deadline = deadlines.get(severity)
             if deadline is None:
-                unknown = True
+                incomplete = True
                 continue
         try:
             created_at = datetime.fromisoformat(alert["created_at"].replace("Z", "+00:00"))
             if created_at.tzinfo is None or created_at > now:
-                unknown = True
+                incomplete = True
                 continue
             if now - created_at > deadline:
-                return True
+                counts[severity] = counts.get(severity, 0) + 1
         except (KeyError, TypeError, ValueError, AttributeError):
-            unknown = True
-    return None if unknown else False
+            incomplete = True
+    return counts, incomplete
+
+
+def _has_overdue_alerts(alerts, now, deadlines):
+    counts, incomplete = _count_overdue_alerts(alerts, now, deadlines)
+    return True if counts else None if incomplete else False
 
 
 def get_no_high_critical_security_alerts_check(
@@ -304,10 +336,18 @@ def get_no_high_critical_security_alerts_check(
         False if code_scanning_not_applicable and code_scanning_alerts in (None, [])
         else _has_overdue_alerts(code_scanning_alerts, now, timedelta(days=14))
     )
-    dependabot_overdue = _has_overdue_alerts(
+    dependabot_counts, dependabot_incomplete = _count_overdue_alerts(
         getattr(alerts, "dependabot_alerts", None), now,
         {"critical": timedelta(hours=72), "high": timedelta(days=7)},
     )
+    dependabot_overdue = (
+        True if dependabot_counts else None if dependabot_incomplete else False
+    )
+    dependabot_evidence = {
+        f"Dependabot {severity} alerts overdue (>{threshold})": dependabot_counts[severity]
+        for severity, threshold in (("critical", "72 hours"), ("high", "7 days"))
+        if severity in dependabot_counts
+    }
     secret_count = getattr(alerts, "open_secret_scanning_count", None)
     status = (
         PASS
@@ -342,6 +382,11 @@ def get_no_high_critical_security_alerts_check(
         status,
         "No open Secret Scanning alerts or overdue Dependabot or Code Scanning alerts.",
         recommendations,
+        code_scanning_not_applicable=code_scanning_not_applicable,
+        code_scanning_has_overdue_alerts=code_scanning_overdue,
+        dependabot_sla_data_incomplete=dependabot_incomplete,
+        open_secret_scanning_alert_count=secret_count,
+        **dependabot_evidence,
     )
 
 
@@ -403,6 +448,13 @@ def get_code_owner_reviews_check(
         status,
         "Changes to the default branch must be reviewed and approved by the designated code owners for the affected areas of the repository.",
         recommendations,
+        codeowners_found=repository.data.codeowners_file_present,
+        codeowners_valid=repository.data.codeowners_file_valid,
+        classic_protection_present=protection.present,
+        classic_requires_code_owner_review=protection.require_code_owner_reviews,
+        ruleset_requires_code_owner_review=rulesets.pull_request_require_code_owner_review,
+        ruleset_enforcement=rulesets.pull_request_enforcement,
+        ruleset_bypass_actor_count=rulesets.pull_request_bypass_actors_length,
     )
 
 
@@ -422,6 +474,8 @@ def get_main_default_branch_check(
         status,
         "The default branch must be main; branch protection and governance checks are collected for the repository default branch.",
         ["Set main as the repository's default branch."],
+        observed_default_branch=repository.data.basic.default_branch_name or None,
+        required_default_branch="main",
     )
 
 
@@ -457,6 +511,11 @@ def get_stale_reviews_check(
             ("dismiss_stale_reviews", "pull_request_dismiss_stale_reviews_on_push",
              "Enable Dismiss stale pull request approvals when new commits are pushed."),
         ]) if status == FAIL else [],
+        classic_protection_present=protection.present,
+        classic_dismisses_stale_reviews=protection.dismiss_stale_reviews,
+        ruleset_dismisses_stale_reviews=rulesets.pull_request_dismiss_stale_reviews_on_push,
+        ruleset_enforcement=rulesets.pull_request_enforcement,
+        ruleset_bypass_actor_count=rulesets.pull_request_bypass_actors_length,
     )
 
 
@@ -471,6 +530,8 @@ def get_mit_license_check(repository: TechnicalStandardInput) -> TechnicalStanda
         status,
         "GitHub must identify the repository's license as MIT.",
         ["Add or update the repository's license so GitHub recognises it as MIT."],
+        github_license_key=license_key or None,
+        required_license_key="mit",
     )
 
 
@@ -548,4 +609,10 @@ def get_pull_request_review_protection_check(
         status,
         "Pull requests targeting the default branch require at least one approving review before merge.",
         recommendations,
+        required_approvals=1,
+        classic_effective_approvals=classic_approval_count,
+        ruleset_configured_approvals=ruleset.pull_request_required_approving_review_count,
+        ruleset_effective_approvals=ruleset_approval_count,
+        ruleset_enforcement=ruleset.pull_request_enforcement,
+        ruleset_bypass_actor_count=ruleset.pull_request_bypass_actors_length,
     )

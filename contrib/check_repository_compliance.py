@@ -75,12 +75,12 @@ def main(argv: list[str] | None = None) -> int:
         "repository", type=repository_path, help="repo-name or organisation/repo-name"
     )
     parser.add_argument(
-        "-v", "--verbose", action="store_true", help="show collection diagnostics on stderr"
+        "-v", "--verbose", action="store_true", help="also show successful collection steps on stderr"
     )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
-    if args.verbose:
-        logging.getLogger("app").setLevel(logging.DEBUG)
+    logging.getLogger("app").setLevel(logging.DEBUG if args.verbose else logging.NOTSET)
+    logging.getLogger("app.repository_standards.collection_failures").setLevel(logging.INFO)
 
     organisation, name = args.repository
     try:

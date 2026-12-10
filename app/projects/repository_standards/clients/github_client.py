@@ -16,6 +16,7 @@ from app.shared.services.github_app_client import (
 )
 
 logger = logging.getLogger(__name__)
+collection_failures = logging.getLogger("app.repository_standards.collection_failures")
 
 
 def retries_github_rate_limit_exception_at_next_reset_once(func: Callable) -> Callable:
@@ -90,13 +91,20 @@ class GitHubClient(GitHubAppClient):
 
     def request(self, method: str, path: str, **kwargs):
         response = super().request(method, path, **kwargs)
-        logger.debug(
-            "GitHub %s %s: HTTP %s; accepted_permissions=%s; request_id=%s",
+        log = logger.debug if response.ok else collection_failures.info
+        log(
+            "GitHub %s %s: HTTP %s; accepted permissions: %s; request ID: %s%s",
             method,
             urlsplit(path).path,
             response.status_code,
             response.headers.get("X-Accepted-GitHub-Permissions"),
             response.headers.get("X-GitHub-Request-Id"),
+            {
+                401: "; check credentials",
+                403: "; check GitHub permissions, organisation access, or rate limits",
+                404: "; endpoint or feature not found, or GitHub is hiding it from this credential",
+                429: "; GitHub rate limited the request",
+            }.get(response.status_code, ""),
         )
         return response
 
