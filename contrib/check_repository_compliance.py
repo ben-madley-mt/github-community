@@ -32,6 +32,10 @@ def repository_path(value: str) -> tuple[str, str]:
     return organisation, name
 
 
+def repository_paths(value: str) -> list[tuple[str, str]]:
+    return [repository_path(entry.strip()) for entry in value.split(",")]
+
+
 def github_token() -> str:
     for variable in ("GH_TOKEN", "GITHUB_TOKEN"):
         if token := os.environ.get(variable, "").strip():
@@ -66,13 +70,29 @@ def print_report(report: TechnicalStandardReportView) -> None:
             for recommendation in check.recommendations:
                 print(f"    - {recommendation}")
             print(f"    Guidance: {check.link_to_guidance}")
-    print(f"{report.checks_passed}/{len(report.checks)} checks passed")
+    print(f"{report.checks_passed}/{len(report.checks)} checks passed", flush=True)
+
+
+def check_repository(organisation: str, name: str, token: str) -> int:
+    collector = GithubService(organisation_name=organisation, token=token)
+    try:
+        report = check_live_technical_standard(
+            GitHubLiveRepositorySource(collector), name
+        )
+    except LiveRepositoryUnavailable as error:
+        print(f"{organisation}/{name}: ERROR: {error}", file=sys.stderr)
+        return 2
+    finally:
+        collector.close()
+    print_report(report)
+    return 0 if report.compliant else 1
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "repository", type=repository_path, help="repo-name or organisation/repo-name"
+        "repositories", type=repository_paths,
+        help="comma-separated repo-name or organisation/repo-name entries",
     )
     parser.add_argument(
         "-v", "--verbose", action="store_true", help="also show successful collection steps on stderr"
@@ -82,20 +102,17 @@ def main(argv: list[str] | None = None) -> int:
     logging.getLogger("app").setLevel(logging.DEBUG if args.verbose else logging.NOTSET)
     logging.getLogger("app.repository_standards.collection_failures").setLevel(logging.INFO)
 
-    organisation, name = args.repository
     try:
-        collector = GithubService(organisation_name=organisation, token=github_token())
-        try:
-            report = check_live_technical_standard(
-                GitHubLiveRepositorySource(collector), name
-            )
-        finally:
-            collector.close()
+        token = github_token()
     except LiveRepositoryUnavailable as error:
+        organisation, name = args.repositories[0]
         print(f"{organisation}/{name}: ERROR: {error}", file=sys.stderr)
         return 2
-    print_report(report)
-    return 0 if report.compliant else 1
+
+    exit_code = 0
+    for organisation, name in args.repositories:
+        exit_code = max(exit_code, check_repository(organisation, name, token))
+    return exit_code
 
 
 if __name__ == "__main__":

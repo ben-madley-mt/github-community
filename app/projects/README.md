@@ -43,6 +43,9 @@ uv run --locked python -m contrib.check_repository_compliance ministryofjustice/
 ```
 
 Use `organisation/repository` or just the repository name for `ministryofjustice`.
+To check multiple repositories, pass a comma-separated list such as
+`repo-one,repo-two,other-org/repo-three`. Each repository is checked in the
+order listed and gets its own report and score before the next check starts.
 The command uses your active `gh` login for `github.com` unless `GH_TOKEN` or
 `GITHUB_TOKEN` is set (in that order). It reads from GitHub without writing
 settings or storing a snapshot. Archived repositories and forks are skipped,
@@ -57,8 +60,9 @@ can report a failure when they cannot verify a requirement; look for
 diagnostics before treating it as a confirmed settings issue. Use a token
 with the necessary read access if your normal login is insufficient.
 
-Exit codes: `0` compliant, `1` non-compliant, `2` no report (usage, access,
-or collection error). Failed rules log the observed inputs to stderr by default,
+Exit codes: `0` all compliant, `1` at least one non-compliant, `2` usage error
+or at least one report could not be produced. Repository collection errors do
+not stop subsequent checks. Failed rules log the observed inputs to stderr by default,
 and failed GitHub requests include HTTP status, accepted permissions, and
 request ID where available. Boolean `no` observations are omitted; `unknown`
 means an input could not be verified. For Dependabot, the log counts confirmed

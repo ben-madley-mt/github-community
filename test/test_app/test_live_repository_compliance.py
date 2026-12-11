@@ -2,11 +2,15 @@ from subprocess import CompletedProcess
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import pytest
 from github import GithubException
 from github.Auth import Token
 
 from app.projects.repository_standards.models.repository_info import (
     RepositoryInfoFactory,
+)
+from app.projects.repository_standards.models.technical_standard import (
+    TechnicalStandardReportView,
 )
 from app.projects.repository_standards.services.technical_standard_service import (
     TechnicalStandardService,
@@ -125,3 +129,41 @@ def test_live_cli_reports_access_error_without_leaking_github_response(
     assert "ministryofjustice/example: ERROR:" in output.err
     assert "HTTP 403" in output.err and "example-id" in output.err
     assert "opaque response" not in output.err and "test-token" not in output.err
+
+
+def test_live_cli_prints_each_report_before_checking_the_next_repository(capsys):
+    with (
+        patch.object(cli, "github_token", return_value="test-token") as token,
+        patch.object(cli, "GithubService") as collector,
+        patch.object(cli, "check_live_technical_standard") as check,
+    ):
+        def run_check(source, name):
+            output = capsys.readouterr()
+            if name == "first":
+                assert not output.out
+                return TechnicalStandardReportView("first", True, [])
+            if name == "second":
+                assert output.out == "ministryofjustice/first: COMPLIANT\n0/0 checks passed\n"
+                raise cli.LiveRepositoryUnavailable("access denied")
+            assert not output.out
+            assert "other-org/second: ERROR: access denied" in output.err
+            return TechnicalStandardReportView("third", False, [])
+
+        check.side_effect = run_check
+        assert cli.main(["first, other-org/second,third"]) == 2
+
+    assert capsys.readouterr().out == "ministryofjustice/third: NON-COMPLIANT\n0/0 checks passed\n"
+    assert [call.args[1] for call in check.call_args_list] == ["first", "second", "third"]
+    assert [call.kwargs["organisation_name"] for call in collector.call_args_list] == [
+        "ministryofjustice", "other-org", "ministryofjustice",
+    ]
+    assert collector.return_value.close.call_count == 3
+    token.assert_called_once_with()
+
+
+def test_live_cli_rejects_empty_list_entries_before_authentication(capsys):
+    with patch.object(cli, "github_token") as token, pytest.raises(SystemExit) as error:
+        cli.main(["first,,third"])
+    assert error.value.code == 2
+    assert "expected repo-name or organisation/repo-name" in capsys.readouterr().err
+    token.assert_not_called()
